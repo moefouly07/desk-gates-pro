@@ -1,0 +1,649 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════════════
+//  Desk Gates Pro v8 — بوابات المكتب (clean signals, any symbol)
+//  Rebuilt from DG7. Desk rules kept:
+//   • SCALP : completed 15m RTH close through a gate + volume above the
+//             average of the prior 20 RTH 15m bars.
+//   • SWING : completed 4H RTH close through a gate + volume (per 15m bar)
+//             above the prior 20 4H bars + daily close confirmation.
+//   • Opening drive: a scalp break in the first 30 minutes is PRELIMINARY
+//     until the next completed 15m bar also closes through the gate.
+//   • RTS = completed bar touches the gate and closes back beyond it.
+//     FAIL = completed close back through the gate (exit).
+//   • SL / TP are judged on completed closes only.
+//  What v8 changes:
+//   • AUTO scalp gates = prior day high/low (PDH/PDL). AUTO swing gates =
+//     20-day high/low. DG7 used the 20-day range for both, so SPY (range
+//     ~7% wide) never fired while AAPL (broke its range) piled up labels.
+//   • Everything runs on CONFIRMED 15m bars. 4H and daily bars are built
+//     from the RTH 15m bars (09:30 / 13:30 anchors, real session close):
+//     no request.security, no next-morning lag, no repaint.
+//   • Stop = gate ± buffer with a minimum risk (no more +10R fantasies).
+//     A trade is skipped if risk is too wide (chasing) or there is no room
+//     to the next level.
+//   • Filters: close strength, VWAP side, no late scalps, max scalps per
+//     session, scalps flat at the close.
+//   • One label per entry, one per exit. Drawings use force_overlay, so
+//     they sit on the candles even if the indicator lives in its own pane.
+//  Paper analysis only — not financial advice.
+// ═══════════════════════════════════════════════════════════════════════════
+indicator("Desk Gates Pro v8", shorttitle="DG8", overlay=true,
+     max_labels_count=500, max_lines_count=100, max_boxes_count=20)
+
+if not (timeframe.isminutes and timeframe.multiplier == 15)
+    runtime.error("DG8 needs a 15-minute chart / افتح الشارت على فريم 15 دقيقة")
+
+// ───────────────────────────── inputs
+grpL = "Levels"
+gateMode  = input.string("AUTO", "Gate mode", options=["AUTO", "MANUAL"], group=grpL,
+     tooltip="AUTO: scalp gates = prior day high/low, swing gates = N-day high/low, targets = longer range. Works on any symbol. MANUAL: the desk plan levels below, for one ticker only.")
+swingDays = input.int(20, "Swing gate lookback (completed days)", minval=5, maxval=120, group=grpL)
+nextDays  = input.int(60, "Next-level lookback (completed days)", minval=10, maxval=250, group=grpL)
+
+grpM = "Manual desk gates (MANUAL only)"
+manTicker = input.string("SPY", "Ticker these gates belong to", group=grpM)
+manUp  = input.float(711.43, "Upper gate", step=0.01, group=grpM)
+manDn  = input.float(706.79, "Lower gate", step=0.01, group=grpM)
+manRes = input.float(716.00, "Next resistance (target)", step=0.01, group=grpM)
+manSup = input.float(702.75, "Next support (target)", step=0.01, group=grpM)
+
+grpR = "Signal filters"
+volLen    = input.int(20, "Volume must beat avg of prior N bars", minval=5, maxval=100, group=grpR)
+closeStr  = input.float(0.6, "Close strength 0-1 (close near the bar's extreme)", minval=0.0, maxval=0.95, step=0.05, group=grpR)
+useVwap   = input.bool(true, "Scalp: longs above VWAP, shorts below", group=grpR)
+quarant   = input.bool(true, "Opening-drive quarantine (first 30m = preliminary)", group=grpR)
+lateMin   = input.int(30, "No new scalps in the last N minutes", minval=0, maxval=120, step=15, group=grpR)
+maxScalps = input.int(2, "Max scalp entries per session", minval=1, maxval=10, group=grpR)
+eodExit   = input.bool(true, "Scalps flat at the session close", group=grpR)
+pendDays  = input.int(2, "Swing: days to wait for daily confirmation", minval=1, maxval=5, group=grpR)
+
+grpK = "Risk & targets"
+stopBuf   = input.float(0.3, "Stop beyond the gate (x ATR)", minval=0.0, step=0.05, group=grpK)
+minRisk   = input.float(0.75, "Minimum risk (x ATR)", minval=0.1, step=0.05, group=grpK)
+maxRisk   = input.float(2.0, "Skip if risk is above (x ATR) = chasing", minval=0.5, step=0.25, group=grpK)
+roomMin   = input.float(1.0, "Skip if the next level is closer than (R)", minval=0.0, step=0.25, group=grpK)
+rrTarget  = input.float(2.0, "Target when no level ahead (R)", minval=0.5, step=0.25, group=grpK)
+rrCap     = input.float(3.0, "Cap the target at (R)", minval=1.0, step=0.25, group=grpK)
+beAfter1R = input.bool(true, "Stop to breakeven after a +1R close", group=grpK)
+touchPct  = input.float(0.15, "Retest / touch band (%)", minval=0.01, step=0.01, group=grpK) / 100.0
+
+grpD = "Display"
+showTbl   = input.bool(true, "State table", group=grpD)
+tblPos    = input.string("Bottom right", "Table position", options=["Bottom right", "Top right", "Bottom left", "Top left"], group=grpD)
+showLv    = input.bool(true, "Gate lines", group=grpD)
+showVwap  = input.bool(true, "Session VWAP", group=grpD)
+showMarks = input.bool(true, "Small markers (PREL / PEND / RTS / touch)", group=grpD)
+showTrade = input.bool(true, "Open trade: risk / reward boxes", group=grpD)
+maxDraw   = input.float(6.0, "Hide lines farther than (% from price)", minval=1.0, step=0.5, group=grpD,
+     tooltip="Display only, never blocks signals. Keeps candles readable on a phone.")
+
+// ───────────────────────────── colors / helpers
+C_UP   = color.new(#00c896, 0)
+C_DN   = color.new(#ff2e63, 0)
+C_FLAT = color.new(#5d606b, 0)
+C_GATE = color.new(#ff9800, 0)
+C_SW   = color.new(#7e57c2, 0)
+C_WARN = color.new(#ffb300, 0)
+
+f_fmt(float x) =>
+    na(x) ? "—" : str.tostring(x, format.mintick)
+
+f_r(float r) =>
+    na(r) ? "—" : (r >= 0 ? "+" : "") + str.tostring(r, "0.0") + "R"
+
+f_far(float y) =>
+    not na(y) and close > 0 and math.abs(y - close) / close * 100.0 > maxDraw
+
+// ───────────────────────────── types
+// Wilder running average, seeded with a simple mean of the first n values.
+type Rma
+    int   n
+    int   cnt = 0
+    float val = na
+
+method upd(Rma s, float x) =>
+    if not na(x)
+        s.cnt := s.cnt + 1
+        s.val := s.cnt <= s.n ? (na(s.val) ? x : s.val + (x - s.val) / s.cnt) : s.val + (x - s.val) / s.n
+    s.val
+
+// A higher-timeframe bar (4H or daily) built from completed RTH 15m bars.
+type Agg
+    float o    = na
+    float h    = na
+    float l    = na
+    float c    = na
+    float v    = 0.0
+    int   nb   = 0
+    float pH   = na     // last COMPLETED bar
+    float pL   = na
+    float pC   = na
+    float ppC  = na     // the completed bar before it
+    float pVpb = na     // its volume per 15m bar
+    float avgVpb = na   // avg volume per 15m bar of the N completed bars before it
+    float atr  = na
+    float rsi  = na
+    Rma   rTr
+    Rma   rUp
+    Rma   rDn
+    array<float> vh
+
+method add(Agg a, float o, float h, float l, float c, float v) =>
+    if a.nb == 0
+        a.o := o
+        a.h := h
+        a.l := l
+    else
+        a.h := math.max(a.h, h)
+        a.l := math.min(a.l, l)
+    a.c  := c
+    a.v  := a.v + nz(v)
+    a.nb := a.nb + 1
+    a.nb
+
+method finish(Agg a, int volN) =>
+    if a.nb > 0
+        trv = na(a.pC) ? a.h - a.l : math.max(a.h - a.l, math.abs(a.h - a.pC), math.abs(a.l - a.pC))
+        a.atr := a.rTr.upd(trv)
+        if not na(a.pC)
+            ch = a.c - a.pC
+            g  = a.rUp.upd(math.max(ch, 0.0))
+            d  = a.rDn.upd(math.max(-ch, 0.0))
+            a.rsi := d == 0 ? (g == 0 ? 50.0 : 100.0) : 100.0 - 100.0 / (1.0 + g / d)
+        vpb = a.v / a.nb
+        a.avgVpb := a.vh.size() >= volN ? a.vh.avg() : na
+        a.vh.push(vpb)
+        if a.vh.size() > volN
+            a.vh.shift()
+        a.ppC  := a.pC
+        a.pH   := a.h
+        a.pL   := a.l
+        a.pC   := a.c
+        a.pVpb := vpb
+        a.nb   := 0
+        a.v    := 0.0
+    a.nb == 0
+
+// One trading book (15m scalp or 4H swing): open trade, pending break, record.
+type Book
+    string tf     = ""
+    int    dir    = 0
+    float  entry  = na
+    float  stop   = na
+    float  risk   = na
+    float  tp1    = na
+    float  tp2    = na
+    float  gate   = na
+    int    ebar   = na
+    bool   be     = false
+    bool   rts    = false
+    int    pDir   = 0      // PRELIMINARY (scalp) / PENDING daily (swing)
+    float  pGate  = na
+    int    pAge   = 0
+    int    n      = 0
+    int    wins   = 0
+    float  netR   = 0.0
+    int    evIn   = 0      // events of the bar just completed
+    bool   evOut  = false
+    bool   evRts  = false
+    int    evPre  = 0
+    bool   evDrop = false
+    string msg    = ""
+
+method reset(Book b) =>
+    b.evIn   := 0
+    b.evOut  := false
+    b.evRts  := false
+    b.evPre  := 0
+    b.evDrop := false
+    b.msg    := ""
+    true
+
+method note(Book b, string m) =>
+    b.msg := b.msg == "" ? m : b.msg + " | " + m
+    true
+
+// Close the open trade at px. Records R and prints one exit label.
+method exitAt(Book b, float px, string why, int x) =>
+    r = b.risk > 0 ? b.dir * (px - b.entry) / b.risk : 0.0
+    b.n    := b.n + 1
+    b.wins := r > 0 ? b.wins + 1 : b.wins
+    b.netR := b.netR + r
+    col = why == "TP" ? C_UP : why == "FAIL" or why == "SL" ? C_DN : C_FLAT
+    label.new(x, na, why + " " + b.tf + " " + f_r(r), yloc=b.dir == 1 ? yloc.abovebar : yloc.belowbar,
+         style=b.dir == 1 ? label.style_label_down : label.style_label_up,
+         color=col, textcolor=color.white, size=size.tiny, force_overlay=true)
+    b.note(b.tf + " EXIT " + why + " " + f_fmt(px) + " " + f_r(r))
+    b.evOut := true
+    b.dir   := 0
+    r
+
+// Open a trade at px if the plan passes the risk and room filters.
+// ahead = nearest level in the trade direction (na = none known).
+method enter(Book b, int dir, float gate, float px, float atr, float ahead, int x) =>
+    ok = false
+    if not na(atr) and atr > 0 and not na(gate)
+        risk = math.max(math.abs(px - (gate - dir * stopBuf * atr)), minRisk * atr)
+        room = na(ahead) ? na : dir * (ahead - px)
+        ok := risk <= maxRisk * atr and (na(room) or room >= roomMin * risk)
+        if ok
+            tpD = na(room) ? rrTarget * risk : math.min(room, rrCap * risk)
+            b.dir   := dir
+            b.entry := px
+            b.risk  := risk
+            b.stop  := px - dir * risk
+            b.tp1   := px + dir * risk
+            b.tp2   := px + dir * tpD
+            b.gate  := gate
+            b.ebar  := x
+            b.be    := false
+            b.rts   := false
+            b.evIn  := dir
+            txt = (dir == 1 ? "▲ LONG " : "▼ SHORT ") + b.tf + " " + f_fmt(px) +
+                 "\nSL " + f_fmt(b.stop) + " · TP " + f_fmt(b.tp2)
+            label.new(x, na, txt, yloc=dir == 1 ? yloc.belowbar : yloc.abovebar,
+                 style=dir == 1 ? label.style_label_up : label.style_label_down,
+                 color=dir == 1 ? C_UP : C_DN, textcolor=color.white, size=size.small, force_overlay=true)
+            b.note(b.tf + (dir == 1 ? " LONG " : " SHORT ") + f_fmt(px) + " SL " + f_fmt(b.stop) + " TP " + f_fmt(b.tp2))
+    ok
+
+// Manage an open trade on a completed bar of its own timeframe.
+method manage(Book b, float h, float l, float c, int x) =>
+    if b.dir != 0
+        d = b.dir
+        if d * (c - b.tp2) >= 0
+            b.exitAt(b.tp2, "TP", x)
+        else if d * (c - b.stop) <= 0
+            b.exitAt(c, b.be ? "BE" : "SL", x)
+        else if d * (c - b.gate) < 0
+            b.exitAt(c, "FAIL", x)
+        else
+            if beAfter1R and not b.be and d * (c - b.tp1) >= 0
+                b.be   := true
+                b.stop := b.entry
+            touched = d == 1 ? l <= b.gate * (1 + touchPct) : h >= b.gate * (1 - touchPct)
+            if touched and not b.rts and x > b.ebar
+                b.rts   := true
+                b.evRts := true
+                b.note(b.tf + " RTS held " + f_fmt(b.gate))
+    b.dir
+
+// ───────────────────────────── state
+var Agg  b4  = Agg.new(rTr=Rma.new(14), rUp=Rma.new(14), rDn=Rma.new(14), vh=array.new<float>())
+var Agg  bd  = Agg.new(rTr=Rma.new(14), rUp=Rma.new(14), rDn=Rma.new(14), vh=array.new<float>())
+var Book sc  = Book.new(tf="15m")
+var Book sw  = Book.new(tf="4H")
+var array<float> dHi = array.new<float>()   // completed RTH days
+var array<float> dLo = array.new<float>()
+var array<float> v15 = array.new<float>()   // prior RTH 15m volumes
+var float prevC   = na     // previous completed RTH 15m close
+var int   sBar    = -1     // RTH bar number inside the session (0 = 09:30)
+var int   sStart  = na
+var int   scCount = 0
+var float gapPct  = na
+var int   dPos    = 0      // last daily close vs swing gates: 1 above, -1 below
+var int   tbLatch = 0
+
+// ───────────────────────────── per-bar context
+atr15 = ta.atr(14)
+rsi15 = ta.rsi(close, 14)
+
+// RTH session VWAP (pre/post-market excluded even if extended hours are on)
+var float sPV = 0.0
+var float sV  = 0.0
+if session.isfirstbar_regular
+    sPV := 0.0
+    sV  := 0.0
+if session.ismarket
+    sPV += hlc3 * nz(volume)
+    sV  += nz(volume)
+vwapV = sV > 0 ? sPV / sV : na
+
+minsLeft = (time_close("D") - time_close) / 60000.0
+
+if barstate.isconfirmed
+    sc.reset()
+    sw.reset()
+
+f_pushDay(float h, float l) =>
+    dHi.push(h)
+    dLo.push(l)
+    if dHi.size() > nextDays + 5
+        dHi.shift()
+        dLo.shift()
+    true
+
+// Catch-up: the previous session ended without a regular last bar
+// (half day / missing bar). Close its 4H and daily bars before going on.
+if barstate.isconfirmed and session.isfirstbar_regular
+    if b4.nb > 0
+        b4.finish(volLen)
+    if bd.nb > 0
+        bd.finish(volLen)
+        f_pushDay(bd.pH, bd.pL)
+        if eodExit and sc.dir != 0
+            sc.exitAt(prevC, "EOD", bar_index - 1)
+        sc.pDir := 0
+
+// ───────────────────────────── levels (completed days only = frozen all session)
+f_ext(int n, int minN, bool hi) =>
+    arr = hi ? dHi : dLo
+    sz  = arr.size()
+    float r = na
+    if sz > 0 and sz >= minN
+        k  = math.min(n, sz)
+        sl = arr.slice(sz - k, sz)
+        r := hi ? sl.max() : sl.min()
+    r
+
+f_gates() =>
+    pdh  = dHi.size() > 0 ? dHi.last() : na
+    pdl  = dLo.size() > 0 ? dLo.last() : na
+    hN   = f_ext(swingDays, swingDays, true)
+    lN   = f_ext(swingDays, swingDays, false)
+    nH   = f_ext(nextDays, swingDays + 1, true)
+    nL   = f_ext(nextDays, swingDays + 1, false)
+    isA  = gateMode == "AUTO"
+    [isA ? pdh : manUp, isA ? pdl : manDn, isA ? hN : manUp, isA ? lN : manDn,
+     isA ? hN : manRes, isA ? lN : manSup, isA ? nH : manRes, isA ? nL : manSup]
+
+// scUp/scDn = scalp gates, swUp/swDn = swing gates, aUp1..aDn2 = levels ahead
+[scUp, scDn, swUp, swDn, aUp1, aDn1, aUp2, aDn2] = f_gates()
+
+autoMode = gateMode == "AUTO"
+symOK    = autoMode or syminfo.ticker == manTicker
+scOK     = symOK and not na(scUp) and not na(scDn)
+swOK     = symOK and not na(swUp) and not na(swDn)
+
+// nearest level beyond px in the trade direction (na = none)
+f_near(int dir, float px, float a, float b) =>
+    float best = na
+    if not na(a) and dir * (a - px) > 0
+        best := a
+    if not na(b) and dir * (b - px) > 0
+        best := na(best) ? b : dir == 1 ? math.min(best, b) : math.max(best, b)
+    best
+
+f_ahead(int dir, float px) =>
+    dir == 1 ? f_near(1, px, aUp1, aUp2) : f_near(-1, px, aDn1, aDn2)
+
+// ───────────────────────────── swing book
+// a 4H bar just completed (k.p* = that bar); dC = last completed daily close
+f_swing4h(Book w, Agg k, float dC, int x) =>
+    c  = k.pC
+    pc = k.ppC
+    volOK = not na(k.avgVpb) and (k.avgVpb == 0 or k.pVpb > k.avgVpb)
+    rng  = k.pH - k.pL
+    strL = rng > 0 ? (c - k.pL) / rng : 1.0
+    strS = rng > 0 ? (k.pH - c) / rng : 1.0
+    if w.dir != 0
+        w.manage(k.pH, k.pL, c, x)
+    else if w.pDir != 0
+        if w.pDir * (c - w.pGate) < 0
+            w.pDir   := 0
+            w.evDrop := true
+            w.note("4H PEND dropped " + f_fmt(w.pGate))
+    else if swOK and not na(pc)
+        brkL = pc <= swUp and c > swUp and volOK and strL >= closeStr
+        brkS = pc >= swDn and c < swDn and volOK and strS >= closeStr
+        if brkL or brkS
+            d = brkL ? 1 : -1
+            g = brkL ? swUp : swDn
+            if not na(dC) and d * (dC - g) > 0
+                w.enter(d, g, c, k.atr, f_ahead(d, c), x)
+            else
+                w.pDir  := d
+                w.pGate := g
+                w.pAge  := 0
+                w.evPre := d
+                w.note("4H " + (d == 1 ? "LONG" : "SHORT") + " break " + f_fmt(g) + ", waiting for the daily close")
+    w.dir
+
+// a trading day just completed; c4 = last completed 4H close, atr4 = 4H ATR
+f_swingDay(Book w, float dC, float c4, float atr4, int x) =>
+    if w.pDir != 0 and w.dir == 0
+        w.pAge := w.pAge + 1
+        d = w.pDir
+        g = w.pGate
+        if d * (dC - g) > 0 and d * (c4 - g) > 0
+            w.pDir := 0
+            w.enter(d, g, c4, atr4, f_ahead(d, c4), x)
+        else if d * (c4 - g) < 0 or w.pAge >= pendDays
+            w.pDir   := 0
+            w.evDrop := true
+            w.note("4H PEND dropped " + f_fmt(g))
+    w.dir
+
+// ───────────────────────────── engine: once per COMPLETED RTH 15m bar
+bool tierB = false
+if barstate.isconfirmed and session.ismarket
+    x = bar_index
+    if session.isfirstbar_regular
+        sBar    := 0
+        sStart  := x
+        scCount := 0
+        gapPct  := na(bd.pC) or bd.pC == 0 ? na : (open - bd.pC) / bd.pC * 100.0
+    else if sBar >= 0
+        sBar += 1
+
+    b4.add(open, high, low, close, volume)
+    bd.add(open, high, low, close, volume)
+
+    // volume baseline = prior N RTH bars, the trigger bar excluded
+    avg15 = v15.size() >= volLen ? v15.avg() : na
+    volOK = not na(avg15) and (avg15 == 0 or volume > avg15)
+    v15.push(nz(volume))
+    if v15.size() > volLen
+        v15.shift()
+
+    rng  = high - low
+    strL = rng > 0 ? (close - low) / rng : 1.0
+    strS = rng > 0 ? (high - close) / rng : 1.0
+    late = lateMin > 0 and not na(minsLeft) and minsLeft <= lateMin
+    vwL  = not useVwap or (not na(vwapV) and close > vwapV)
+    vwS  = not useVwap or (not na(vwapV) and close < vwapV)
+    crossUp = scOK and not na(prevC) and prevC <= scUp and close > scUp
+    crossDn = scOK and not na(prevC) and prevC >= scDn and close < scDn
+
+    // ── SCALP book (15m)
+    if sBar >= 0
+        if sc.pDir != 0
+            // opening-drive preliminary: this next close must also be through
+            d = sc.pDir
+            g = sc.pGate
+            sc.pDir := 0
+            if d * (close - g) > 0
+                if sc.enter(d, g, close, atr15, f_ahead(d, close), x)
+                    scCount += 1
+            else
+                sc.evDrop := true
+                sc.note("15m PREL failed " + f_fmt(g))
+        else if sc.dir != 0
+            sc.manage(high, low, close, x)
+        else
+            brkL = crossUp and volOK and strL >= closeStr and vwL
+            brkS = crossDn and volOK and strS >= closeStr and vwS
+            if (brkL or brkS) and scCount < maxScalps and not late
+                d = brkL ? 1 : -1
+                g = brkL ? scUp : scDn
+                if quarant and sBar <= 1
+                    sc.pDir  := d
+                    sc.pGate := g
+                    sc.evPre := d
+                    sc.note("15m PRELIMINARY " + (d == 1 ? "LONG " : "SHORT ") + f_fmt(g) + ", needs the next close")
+                else if sc.enter(d, g, close, atr15, f_ahead(d, close), x)
+                    scCount += 1
+            // Tier-B: close within the touch band of a gate, no close-through
+            if scOK and not crossUp and not crossDn
+                side = math.abs(close - scUp) / scUp <= touchPct ? 1 : math.abs(close - scDn) / scDn <= touchPct ? -1 : 0
+                tierB := side != 0 and side != tbLatch
+                tbLatch := side
+
+    // ── 4H bar complete? (16 x 15m from the open, or the session close)
+    if session.islastbar_regular or (sBar >= 0 and sBar % 16 == 15)
+        if b4.nb > 0
+            b4.finish(volLen)
+            f_swing4h(sw, b4, bd.pC, x)
+
+    // ── day complete
+    if session.islastbar_regular
+        bd.finish(volLen)
+        dPos := na(swUp) or na(swDn) ? 0 : bd.pC > swUp ? 1 : bd.pC < swDn ? -1 : 0
+        f_pushDay(bd.pH, bd.pL)
+        f_swingDay(sw, bd.pC, b4.pC, b4.atr, x)
+        if eodExit and sc.dir != 0
+            sc.exitAt(close, "EOD", x)
+        sc.pDir := 0
+
+    prevC := close
+
+// ───────────────────────────── chart markers (all on completed bars)
+cf = barstate.isconfirmed
+plotshape(showMarks and cf and sc.evPre == 1,  "Scalp PRELIMINARY long",  shape.diamond, location.belowbar, C_WARN, size=size.tiny, force_overlay=true)
+plotshape(showMarks and cf and sc.evPre == -1, "Scalp PRELIMINARY short", shape.diamond, location.abovebar, C_WARN, size=size.tiny, force_overlay=true)
+plotshape(showMarks and cf and sw.evPre == 1,  "Swing PENDING long",  shape.square, location.belowbar, C_SW, size=size.tiny, force_overlay=true)
+plotshape(showMarks and cf and sw.evPre == -1, "Swing PENDING short", shape.square, location.abovebar, C_SW, size=size.tiny, force_overlay=true)
+plotshape(showMarks and cf and (sc.evRts or sw.evRts), "Retest held (RTS)", shape.triangleup, location.belowbar, color.new(C_UP, 30), size=size.tiny, force_overlay=true)
+plotshape(showMarks and cf and (sc.evDrop or sw.evDrop), "PREL / PEND dropped", shape.xcross, location.abovebar, C_FLAT, size=size.tiny, force_overlay=true)
+plotshape(showMarks and cf and tierB, "Tier-B touch", shape.circle, location.abovebar, color.new(color.blue, 30), size=size.tiny, force_overlay=true)
+
+// faint history of the scalp gates (break on each new session)
+plot(showLv and session.ismarket and not session.isfirstbar_regular and not f_far(scUp) ? scUp : na, "Scalp gate up",
+     color=color.new(C_GATE, 55), style=plot.style_linebr, force_overlay=true)
+plot(showLv and session.ismarket and not session.isfirstbar_regular and not f_far(scDn) ? scDn : na, "Scalp gate down",
+     color=color.new(C_GATE, 55), style=plot.style_linebr, force_overlay=true)
+plot(showVwap and session.ismarket ? vwapV : na, "VWAP", color=color.new(#2196f3, 20), style=plot.style_linebr, force_overlay=true)
+
+// ───────────────────────────── last-bar drawings (gates for the next bars, open trades)
+var array<line>  dwL = array.new<line>()
+var array<label> dwT = array.new<label>()
+var array<box>   dwB = array.new<box>()
+
+f_level(float y, string name, color col, string sty, int x1) =>
+    if not na(y) and not f_far(y)
+        x2 = bar_index + 8
+        dwL.push(line.new(x1, y, x2, y, color=col, width=sty == line.style_solid ? 2 : 1, style=sty, force_overlay=true))
+        dwT.push(label.new(x2, y, name + " " + f_fmt(y), style=label.style_label_left,
+             color=col, textcolor=color.white, size=size.tiny, force_overlay=true))
+    true
+
+f_tradeBox(Book b) =>
+    if b.dir != 0 and not na(b.ebar)
+        x2 = bar_index + 8
+        dwB.push(box.new(b.ebar, math.max(b.entry, b.stop), x2, math.min(b.entry, b.stop),
+             border_color=color.new(C_DN, 60), bgcolor=color.new(C_DN, 88), force_overlay=true))
+        dwB.push(box.new(b.ebar, math.max(b.entry, b.tp2), x2, math.min(b.entry, b.tp2),
+             border_color=color.new(C_UP, 60), bgcolor=color.new(C_UP, 90), force_overlay=true))
+        dwL.push(line.new(b.ebar, b.tp1, x2, b.tp1, color=color.new(C_UP, 30), style=line.style_dotted, force_overlay=true))
+    true
+
+if barstate.islast
+    for ln in dwL
+        ln.delete()
+    dwL.clear()
+    for tg in dwT
+        tg.delete()
+    dwT.clear()
+    for bx in dwB
+        bx.delete()
+    dwB.clear()
+    // gates recomputed here so a just-finished day already counts
+    [gScU, gScD, gSwU, gSwD, gU1, gD1, gU2, gD2] = f_gates()
+    if showLv and symOK
+        x1 = nz(sStart, bar_index - 26)
+        f_level(gScU, autoMode ? "PDH" : "G+", C_GATE, line.style_solid, x1)
+        f_level(gScD, autoMode ? "PDL" : "G-", C_GATE, line.style_solid, x1)
+        if autoMode
+            f_level(gSwU, str.tostring(swingDays) + "D H", C_SW, line.style_solid, x1)
+            f_level(gSwD, str.tostring(swingDays) + "D L", C_SW, line.style_solid, x1)
+            f_level(gU2, str.tostring(nextDays) + "D H", C_SW, line.style_dashed, x1)
+            f_level(gD2, str.tostring(nextDays) + "D L", C_SW, line.style_dashed, x1)
+        else
+            f_level(manRes, "RES", C_SW, line.style_dashed, x1)
+            f_level(manSup, "SUP", C_SW, line.style_dashed, x1)
+    if showTrade
+        f_tradeBox(sc)
+        f_tradeBox(sw)
+
+// ───────────────────────────── state table (mobile-first)
+var table tbl = na
+
+f_cell(int c, int r, string txt, color col, color bg) =>
+    table.cell(tbl, c, r, txt, text_color=col, text_size=size.tiny, bgcolor=bg, text_halign=text.align_left)
+
+f_state(Book b) =>
+    b.dir == 1 ? "LONG " + f_r((close - b.entry) / b.risk) :
+     b.dir == -1 ? "SHORT " + f_r((b.entry - close) / b.risk) :
+     b.pDir != 0 ? (b.tf == "15m" ? "PREL " : "PEND ") + (b.pDir == 1 ? "▲" : "▼") : "FLAT"
+
+f_stateBg(Book b) =>
+    color.new(b.dir == 1 ? C_UP : b.dir == -1 ? C_DN : b.pDir != 0 ? C_WARN : C_FLAT, 25)
+
+f_rec(Book b) =>
+    b.n == 0 ? "no trades" : str.tostring(b.n) + "T " + str.tostring(math.round(100.0 * b.wins / b.n)) + "% " + f_r(b.netR)
+
+f_rsi(float v) =>
+    na(v) ? "—" : str.tostring(v, "0") + (v >= 70 ? " OB" : v <= 30 ? " OS" : "")
+
+f_trade(Book b) =>
+    b.dir == 0 ? "" : b.tf + (b.dir == 1 ? " L " : " S ") + f_fmt(b.entry) + " · SL " + f_fmt(b.stop) +
+     (b.be ? " (BE)" : "") + " · TP " + f_fmt(b.tp2)
+
+if showTbl and barstate.islast
+    if na(tbl)
+        pos = tblPos == "Top right" ? position.top_right : tblPos == "Bottom left" ? position.bottom_left :
+             tblPos == "Top left" ? position.top_left : position.bottom_right
+        tbl := table.new(pos, 4, 7, bgcolor=color.new(#131722, 10), border_color=color.new(color.gray, 70), border_width=1)
+        table.merge_cells(tbl, 0, 0, 3, 0)
+        table.merge_cells(tbl, 0, 5, 3, 5)
+        table.merge_cells(tbl, 0, 6, 3, 6)
+    bg  = color.new(#131722, 10)
+    brk = not symOK ? "⚠ WRONG SYMBOL" :
+         sc.dir != 0 and sw.dir != 0 and sc.dir != sw.dir ? "SPLIT" :
+         sc.dir == 1 or sw.dir == 1 ? "BRK UP" : sc.dir == -1 or sw.dir == -1 ? "BRK DN" :
+         sc.pDir != 0 or sw.pDir != 0 ? "WAIT" : "NO BRK"
+    f_cell(0, 0, syminfo.ticker + " · " + gateMode + " · " + brk + " · GAP " +
+         (na(gapPct) ? "—" : str.tostring(gapPct, "0.00") + "%"), symOK ? color.white : C_WARN, bg)
+    f_cell(0, 1, "BOOK", color.gray, bg)
+    f_cell(1, 1, "STATE", color.gray, bg)
+    f_cell(2, 1, "RSI", color.gray, bg)
+    f_cell(3, 1, "RECORD", color.gray, bg)
+    f_cell(0, 2, "15m", color.white, bg)
+    f_cell(1, 2, symOK ? f_state(sc) : "—", color.white, f_stateBg(sc))
+    f_cell(2, 2, f_rsi(rsi15), color.white, bg)
+    f_cell(3, 2, f_rec(sc), color.gray, bg)
+    f_cell(0, 3, "4H", color.white, bg)
+    f_cell(1, 3, symOK ? f_state(sw) : "—", color.white, f_stateBg(sw))
+    f_cell(2, 3, f_rsi(b4.rsi), color.white, bg)
+    f_cell(3, 3, f_rec(sw), color.gray, bg)
+    f_cell(0, 4, "D", color.white, bg)
+    f_cell(1, 4, dPos == 1 ? "ABOVE" : dPos == -1 ? "BELOW" : "INSIDE", color.white,
+         color.new(dPos == 1 ? C_UP : dPos == -1 ? C_DN : C_FLAT, 25))
+    f_cell(2, 4, f_rsi(bd.rsi), color.white, bg)
+    f_cell(3, 4, "vs " + (autoMode ? str.tostring(swingDays) + "D range" : "gates"), color.gray, bg)
+    trTxt = f_trade(sw) + (sw.dir != 0 and sc.dir != 0 ? "\n" : "") + f_trade(sc)
+    f_cell(0, 5, not symOK ? "⚠ MANUAL gates are for " + manTicker + " — switch to AUTO or update them" :
+         trTxt != "" ? trTxt : "no open trade", symOK ? color.white : C_WARN, bg)
+    [tU, tD, tSU, tSD, tU1, tD1, tU2, tD2] = f_gates()
+    lv = autoMode ? "PDH " + f_fmt(tU) + " · PDL " + f_fmt(tD) + " · " + str.tostring(swingDays) + "D " + f_fmt(tSU) + " / " + f_fmt(tSD) :
+         "G+ " + f_fmt(tU) + " · G- " + f_fmt(tD) + " · RES " + f_fmt(manRes) + " · SUP " + f_fmt(manSup)
+    f_cell(0, 6, lv + " · VWAP " + (na(vwapV) ? "—" : close > vwapV ? "▲" : "▼"), color.gray, bg)
+
+// ───────────────────────────── alerts
+// Easiest: ONE alert → Condition "DG8" → "Any alert() function call".
+// It sends entry, stop, target and exits with prices, once per bar close.
+if barstate.isconfirmed
+    if sc.msg != ""
+        alert("DG8 " + syminfo.ticker + " " + sc.msg, alert.freq_once_per_bar_close)
+    if sw.msg != ""
+        alert("DG8 " + syminfo.ticker + " " + sw.msg, alert.freq_once_per_bar_close)
+
+// Or single conditions (frequency: Once Per Bar Close)
+alertcondition(cf and sc.evIn == 1,  "DG8 scalp LONG",  "DG8 {{ticker}} scalp LONG at {{close}}")
+alertcondition(cf and sc.evIn == -1, "DG8 scalp SHORT", "DG8 {{ticker}} scalp SHORT at {{close}}")
+alertcondition(cf and sw.evIn == 1,  "DG8 swing LONG",  "DG8 {{ticker}} swing LONG (4H + daily) at {{close}}")
+alertcondition(cf and sw.evIn == -1, "DG8 swing SHORT", "DG8 {{ticker}} swing SHORT (4H + daily) at {{close}}")
+alertcondition(cf and (sc.evOut or sw.evOut), "DG8 exit", "DG8 {{ticker}} exit (TP / SL / FAIL / EOD) at {{close}}")
+alertcondition(cf and (sc.evPre != 0 or sw.evPre != 0), "DG8 preliminary / pending", "DG8 {{ticker}} break waiting for confirmation, {{close}}")
+alertcondition(cf and (sc.evRts or sw.evRts), "DG8 retest held", "DG8 {{ticker}} retest held at the gate, {{close}}")
+alertcondition(cf and tierB, "DG8 Tier-B touch", "DG8 {{ticker}} close near a gate, {{close}}")
