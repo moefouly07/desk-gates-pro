@@ -1,0 +1,910 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════════════
+//  SR Daily Levels v8.3 — DUAL BOOK (SCALP + SWING), PAPER ONLY.
+//
+//  STATUS
+//    v8.1  tested, both plans FAILED (numbers below, kept as they were).
+//    v8.2  never tested.
+//    v8.3  never tested. No result is claimed for it. COMPILE-UNVERIFIED on
+//          TradingView at delivery (2027-01-01): checked offline only.
+//  Paper only until the signal log proves it or rejects it.
+//
+//  WHAT v8.3 CHANGES. The entries are the v8.2 entries, candle for candle.
+//   1. TARGET is where the profit is taken: the scalp closes and is counted
+//      there. v8.2 only moved the stop at TARGET and kept waiting for the far
+//      price, so a scalp that reached TARGET and came back counted as 0%.
+//   2. The far price (TAKE PROFIT in v8.2) is now RUNNER: an optional
+//      reference for a contract or two left open after TARGET, stop at the
+//      entry. A scalp never waits for it and never counts it.
+//   3. Every signal is tagged by SPY and QQQ: WITH MARKET, AGAINST MARKET
+//      (orange mark) or MIXED MARKET when the two disagree. A tag never
+//      blocks a signal.
+//   4. Every alert carries symbol, side, tag, level, TARGET, STOP and the
+//      candle close time, one line for each event.
+//   5. Nothing is left of the old full-target filter: no veto, no SKIP marks.
+//
+//  TEST RESULT (v8.1, retained verbatim): both plans FAILED, paper only.
+//  After costs, with FLAT on:
+//    SCALP  21 symbols, 15m candles, Jul to Dec 2026, with the filter: 562
+//           trades, 47% winners, average win 0.69%, average loss 0.60%,
+//           median profit factor 1.08 (1.30 was needed), 13 of 21 up.
+//           Without the filter: 2238 trades, 43% winners, PF 0.89, 3 of 21.
+//           July to September still lost (0.59); the same filter made the
+//           15m signals of Desk Gates Pro worse.
+//    SWING  LONG 12 ETFs, daily, 2005-2021: 3425 trades, 65% winners,
+//           average win 1.19%, average loss 1.84%, median PF 1.18.
+//           SHORT: PF 1.31 in 2005-2021 (1864 trades), but 0.87 in
+//           Nov 2022-Dec 2026 (424 trades), 8 of 12 lost money.
+//    FLAT helps a little, not enough. Without it: LONG 1.11, SHORT 1.21
+//    and 0.82, scalp 0.88 (filter off).
+//    A symbol test says nothing about option profit.
+//  The v8.3 scalp exits earlier than the tested one, so the scalp numbers
+//  above do not describe it, for better or for worse.
+//
+//  TRADE PLAN. STOP, scalp TARGET and RUNNER count on touch, stop first when
+//  one candle touches both. Alerts come at candle close.
+//    SCALP, one trade a day:
+//      LONG   first candle closing over the high of the first 30 minutes
+//             that FLAT does not block
+//      SHORT  the same under their low
+//      STOP   the other side of the OPEN range
+//      TARGET as far as the stop. TAKE THE PROFIT HERE. In options this is
+//             meant as the +25% to +50% premium zone, roughly: the script
+//             cannot see the contract, the premium on your screen decides.
+//      RUNNER optional, twice as far as the stop
+//      EXIT   15 minutes before the close at the latest, no entry last hour
+//    SWING, one decision a day at the close (15 min before it intraday):
+//      LONG   over the 200-day average and under yesterday's low
+//      SHORT  under the 200-day average and over yesterday's high
+//      STOP   2 x daily ATR
+//      TARGET previous day's high (SHORT: low), renewed daily; exit when a
+//             day closes beyond it, or after 5 days (SHORT: 1 day)
+//      RUNNER 2 x daily ATR; a touch closes what is still open
+//    FLAT: no new trade while the price moves sideways. The candle that
+//    closes outside the gray zone ends FLAT and may enter at once.
+//
+//  LEVELS. Scalp levels (OPEN, DAY, WEEK, MONTH) under 1 hour, swing levels
+//  (WEEK, MONTH, YEAR) from 1 hour up. The swing book runs on every chart,
+//  the scalp book under 4 hours.
+//  R = resistance over price, S = support under it, completed periods only:
+//  OPEN = high/low of today's first 30 minutes; DAY/WEEK/MONTH = high/low
+//  of the last completed period, pivots R1-R3/S1-S3 beyond; YEAR = 52-week
+//  high/low. A level is a place to watch, not a signal (v8.1 check: first
+//  touch reversal 43-50%, same as random lines).
+//  Not financial advice.
+// ═══════════════════════════════════════════════════════════════════════════
+indicator("SR Daily Levels v8.3", shorttitle="SR v8.3", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500)
+
+if timeframe.in_seconds() > 86400
+    runtime.error("SR Daily needs a Daily chart or lower.")
+
+// ───────────────────────────── inputs (v8.2 defaults)
+grpL = "Support / resistance"
+mode     = input.string("Auto", "Mode", options=["Auto", "Scalp", "Swing"], group=grpL,
+     tooltip="Auto: Scalp levels under 1 hour, Swing levels from 1 hour up. The swing book runs in both modes.")
+maLen    = input.int(200, "Trend: daily average (days)", minval=20, maxval=400, group=grpL)
+
+grpC = "Scalp levels"
+cOpen    = input.bool(true, "Open", inline="scalp", group=grpC)
+cDay     = input.bool(true, "Day", inline="scalp", group=grpC)
+cWeek    = input.bool(true, "Week", inline="scalp", group=grpC)
+cMonth   = input.bool(true, "Month", inline="scalp", group=grpC)
+openMin  = input.int(30, "Open = first N minutes", minval=5, maxval=120, step=5, group=grpC)
+
+grpW = "Swing levels"
+wDay     = input.bool(false, "Day", inline="swing", group=grpW)
+wWeek    = input.bool(true, "Week", inline="swing", group=grpW)
+wMonth   = input.bool(true, "Month", inline="swing", group=grpW)
+wYear    = input.bool(true, "Year", inline="swing", group=grpW)
+
+grpM = "Market direction: a tag, it never blocks a signal"
+mktBy    = input.string("VWAP", "Judge SPY / QQQ by", options=["VWAP", "Day direction"], group=grpM,
+     tooltip="VWAP: over or under its VWAP of this session. Day direction: over or under yesterday's close. A Daily chart always uses Day direction. On a SPY or QQQ chart only the other index counts.")
+mktA     = input.symbol("AMEX:SPY", "Index 1", group=grpM)
+mktB     = input.symbol("NASDAQ:QQQ", "Index 2", group=grpM)
+
+grpT = "Trade plan (v8.1 failed its test, v8.3 is untested: paper only)"
+useLong  = input.bool(true, "LONG", inline="sides", group=grpT)
+useShort = input.bool(true, "SHORT", inline="sides", group=grpT,
+     tooltip="Both v8.1 plans failed their test (see the header). v8.2 and v8.3 are untested. Paper only.")
+runR     = input.float(2.0, "Scalp: optional RUNNER (x the risk)", minval=1.0, maxval=10.0, step=0.5, group=grpT)
+slAtr    = input.float(2.0, "Swing: STOP (x daily ATR)", minval=0.5, maxval=5.0, step=0.5, group=grpT)
+runAtr   = input.float(2.0, "Swing: RUNNER (x daily ATR)", minval=0.5, maxval=10.0, step=0.5, group=grpT)
+holdL    = input.int(5, "Swing LONG: exit after N days", minval=1, maxval=20, group=grpT)
+holdS    = input.int(1, "Swing SHORT: exit after N days", minval=1, maxval=20, group=grpT)
+early    = input.int(15, "Decide N minutes before the close", minval=0, maxval=60, step=5, group=grpT)
+
+grpF = "FLAT: the stock moves sideways, no new LONG or SHORT"
+useFlat  = input.bool(true, "FLAT on", group=grpF)
+flatS    = input.float(0.3, "Scalp: 2 hours inside (x daily ATR)", minval=0.1, maxval=1.0, step=0.05, group=grpF)
+flatW    = input.float(3.0, "Swing: 10 days inside (x daily ATR)", minval=1.0, maxval=6.0, step=0.25, group=grpF)
+
+grpD = "Display"
+fit       = input.int(75, "Candle size (% of the chart height)", minval=40, maxval=95, step=5, group=grpD,
+     tooltip="Higher: larger candles, fewer lines. A line that would squeeze the candles is not drawn, its price is written in the gray box at the top or bottom edge.")
+maxDraw   = input.float(5.0, "Hide week / month / year levels farther than (%)", minval=0.5, step=0.5, group=grpD,
+     tooltip="In Swing mode the distance is doubled. A level inside the price range on the screen is always drawn.")
+showZone  = input.bool(true, "Zones around the levels", group=grpD)
+showBoxes = input.bool(true, "Risk / reward boxes", group=grpD)
+showFlat  = input.bool(true, "FLAT zones (gray)", group=grpD)
+showTbl   = input.bool(true, "Info table", group=grpD)
+tblPos    = input.string("Bottom center", "Table position", options=["Bottom center", "Bottom right", "Bottom left", "Top right", "Top left"], group=grpD)
+lblGap    = input.float(5.5, "Space for one price label (% of the height)", minval=2.0, maxval=11.0, step=0.5, group=grpD,
+     tooltip="Raise it if the labels on the right still cover each other.") / 100.0
+
+int  tfSec    = timeframe.in_seconds()
+bool scalpOn  = tfSec < 14400
+bool scalpLvl = scalpOn and (mode == "Scalp" or (mode == "Auto" and tfSec < 3600))
+bool useOpen  = scalpLvl and cOpen
+bool useDay   = scalpLvl ? cDay : wDay
+bool useWeek  = scalpLvl ? cWeek : wWeek
+bool useMonth = scalpLvl ? cMonth : wMonth
+bool useYear  = not scalpLvl and wYear
+int  flatN    = math.max(2, math.round(7200 / tfSec))
+float openReal = math.ceil(openMin * 60.0 / tfSec) * tfSec / 60.0   // whole candles: 20m -> 40, 45m -> 45, 1h -> 60
+
+C_SUP  = color.new(#00c896, 0)
+C_RES  = color.new(#ff2e63, 0)
+C_ENT  = color.new(#2962ff, 0)
+C_RUN  = color.new(#787b86, 0)
+C_FLAT = color.new(#5d606b, 0)
+C_WARN = color.new(#ff9800, 0)
+C_WAIT = color.new(#363a45, 0)
+C_ZONE = color.new(#787b86, 82)
+WITH    = "WITH MARKET"
+AGAINST = "AGAINST MARKET"
+
+// ───────────────────────────── completed-period data (no repaint)
+[pdh, pdl, pdc, trend, dAtr, hi10, lo10] = request.security(syminfo.tickerid, "D",
+     [high[1], low[1], close[1], ta.sma(close, maLen)[1], ta.atr(14)[1],
+     ta.highest(high, 10)[1], ta.lowest(low, 10)[1]], lookahead=barmerge.lookahead_on)
+[pwh, pwl, pwc, yrH, yrL] = request.security(syminfo.tickerid, "W",
+     [high[1], low[1], close[1], ta.highest(high, 52)[1], ta.lowest(low, 52)[1]], lookahead=barmerge.lookahead_on)
+[pmh, pml, pmc] = request.security(syminfo.tickerid, "M", [high[1], low[1], close[1]], lookahead=barmerge.lookahead_on)
+
+// SPY and QQQ on the chart timeframe, regular session: price, VWAP, yesterday's close, candle time.
+f_index() =>
+    var float prevDay = na
+    if timeframe.change("D")
+        prevDay := close[1]
+    [close, ta.vwap(hlc3), prevDay, time]
+[aC, aV, aP, aT] = request.security(mktA, timeframe.period, f_index(), ignore_invalid_symbol=true)
+[bC, bV, bP, bT] = request.security(mktB, timeframe.period, f_index(), ignore_invalid_symbol=true)
+
+f_sr(float h, float l, float c) =>
+    float p   = (h + l + c) / 3.0
+    float r1  = 2.0 * p - l
+    float s1  = 2.0 * p - h
+    float r2  = p + h - l
+    float s2  = p - h + l
+    float r3  = h + 2.0 * (p - l)
+    float s3  = l - 2.0 * (h - p)
+    float sup = close > h ? h : close >= l ? l : close >= s1 ? s1 : close >= s2 ? s2 : close >= s3 ? s3 : na
+    float res = close < l ? l : close <= h ? h : close <= r1 ? r1 : close <= r2 ? r2 : close <= r3 ? r3 : na
+    [sup, res]
+
+f_px(float x) => str.tostring(x, format.mintick)
+f_pct(float x) =>
+    float v = math.round(x, 2)
+    (v > 0 ? "+" : "") + str.tostring(v == 0 ? 0.0 : v, "0.00") + "%"
+f_side(int d) => d == 1 ? "LONG" : "SHORT"
+
+// FLAT step: starts when the last n closes stayed in a band narrower than
+// maxH; ends on a close outside the band, and that same candle is free again.
+f_flat(bool was, float hiF, float loF, int num, float cl, float hiN, float loN, int n, float maxH) =>
+    bool over   = was and (cl > hiF or cl < loF)
+    int  since  = over ? 1 : num + 1
+    bool starts = useFlat and not was and since >= n and hiN - loN < maxH
+    [starts or (was and not over), starts ? hiN : hiF, starts ? loN : loF, since]
+
+// Alert text. Every event is one line that carries the whole plan.
+f_plan(float lvl, string name, float tgt, float stp, float run) =>
+    "LEVEL " + f_px(lvl) + " " + name + " | TARGET " + f_px(tgt) + " take profit | STOP " + f_px(stp) + " | RUNNER " + f_px(run) + " optional"
+f_line(int dir, string tag, string what, string plan) =>
+    syminfo.ticker + " | " + f_side(dir) + " | " + tag + " | " + what + " | " + plan +
+         " | CLOSE " + str.format_time(time_close, "yyyy-MM-dd HH:mm", "America/New_York") + " ET, " +
+         str.format_time(time_close, "h:mm a", "Africa/Cairo") + " Cairo | PAPER ONLY"
+f_join(string a, string b) => a == "" ? b : a + "\n" + b
+
+// ───────────────────────────── records for the drawing layer
+type Deal
+    int    b1
+    int    b2
+    int    t1
+    int    t2
+    float  p1
+    float  p2
+    int    dir
+    string why
+    float  res
+    float  end1
+    float  hi2
+    float  lo2
+    string tip
+    string book
+    string tag
+var array<Deal> deals = array.new<Deal>()
+
+type Zone
+    int   b1
+    int   t1
+    int   b2
+    int   t2
+    float hi
+    float lo
+var array<Zone> zones = array.new<Zone>()
+var bool wasGray = false
+
+type Spot
+    float x1
+    float x2
+    float y1
+    float y2
+var array<Spot> used = array.new<Spot>()
+
+var int nL = 0
+var int wL = 0
+var float sL = 0.0
+var int nS = 0
+var int wS = 0
+var float sS = 0.0
+
+// ───────────────────────────── state
+var int    dayBar = 0
+var int    weekBar = 0
+var int    monthBar = 0
+var int    dayPrev = 0
+var int    weekPrev = 0
+var int    monthPrev = 0
+var int    dayT = 0                // open time of today's first candle
+var bool   decided = false         // today's decision (both books) is done
+var bool   exited = false          // scalp trade closed today: no new one
+var int    pendDir = 0             // scalp candidate blocked by FLAT
+var bool   toldL = false           // blocked LONG already alerted today
+var bool   toldS = false           // blocked SHORT already alerted today
+var float  dayHi = na
+var float  dayLo = na
+var float  dayCl = na
+var bool   dayOver = false
+var int    openEnd = na
+var float  opHi = na
+var float  opLo = na
+
+var bool   flat = false
+var float  flatHi = na
+var float  flatLo = na
+var int    flatCnt = na
+var array<float> lastH = array.new<float>()
+var array<float> lastL = array.new<float>()
+
+// scalp book: tDir = trade open, rDir = TARGET taken, optional runner followed
+var int    tDir = 0
+var int    rDir = 0
+var float  tEnt = na
+var float  tLvl = na
+var float  tSL = na
+var float  tTgt = na
+var float  tRun = na
+var int    tBar = na
+var int    tTime = na
+var float  tEnd = na
+var string tTip = ""
+var string tTag = ""
+var int    tDays = 0
+var string lastRes = "none"
+
+// swing book: parallel, independent state
+var int    sDir = 0
+var float  sEnt = na
+var float  sLvl = na
+var float  sSL = na
+var float  sRun = na
+var int    sBar = na
+var int    sTime = na
+var float  sEnd = na
+var string sTip = ""
+var string sTag = ""
+var int    sDays = 0
+var string sLastRes = "none"
+var bool   sFlat = false
+var float  sFlatHi = na
+var float  sFlatLo = na
+var int    sFlatCnt = na
+var int    sPendDir = 0
+
+if timeframe.change("M")
+    monthPrev := monthBar
+    monthBar  := bar_index
+if timeframe.change("W")
+    weekPrev := weekBar
+    weekBar  := bar_index
+if timeframe.change("D")
+    dayPrev := dayBar
+    dayBar  := bar_index
+    dayT    := time
+    decided := false
+    exited  := false
+    pendDir := 0
+    sPendDir := 0
+    toldL   := false
+    toldS   := false
+    dayOver := false
+    dayHi   := na
+    dayLo   := na
+    openEnd := na
+    if tDir != 0 or rDir != 0
+        tDays += 1
+    if sDir != 0
+        sDays += 1
+
+// ───────────────────────────── market tag: 1 up, -1 down, 0 the two disagree, na no data
+bool byVwap = mktBy == "VWAP" and timeframe.isintraday
+f_way(string sym, float c, float v, float p, int t) =>
+    float ref = byVwap ? v : p
+    syminfo.ticker(sym) == syminfo.ticker or na(t) or t < dayT or na(c) or na(ref) ? na : c > ref ? 1 : c < ref ? -1 : 0
+f_arrow(string sym, int way) =>
+    na(way) ? "" : syminfo.ticker(sym) + (way == 1 ? "▲ " : way == -1 ? "▼ " : "= ")
+int wayA = f_way(mktA, aC, aV, aP, aT)
+int wayB = f_way(mktB, bC, bV, bP, bT)
+int mkt  = na(wayA) ? wayB : na(wayB) ? wayA : wayA == wayB ? wayA : 0
+f_tag(int dir) => na(mkt) ? "NO MARKET DATA" : mkt == 0 ? "MIXED MARKET" : mkt == dir ? WITH : AGAINST
+f_idx() => na(mkt) ? "no index data" : f_arrow(mktA, wayA) + f_arrow(mktB, wayB) + (byVwap ? "by VWAP" : "by day direction")
+
+// ───────────────────────────── engine: completed session candles only
+string msg = ""
+float minsLeft = (time_close("D") - time_close) / 60000.0
+bool engine = barstate.isconfirmed and (timeframe.isdaily or session.ismarket)
+bool first  = engine and na(dayHi)
+bool decide = engine and not decided and (timeframe.isdaily or session.islastbar_regular or minsLeft <= early)
+
+if engine
+    dayHi := na(dayHi) ? high : math.max(dayHi, high)
+    dayLo := na(dayLo) ? low : math.min(dayLo, low)
+    dayCl := close
+    dayOver := timeframe.isdaily or session.islastbar_regular
+    openEnd := na(openEnd) ? time + openMin * 60000 : openEnd
+    if time < openEnd
+        opHi := dayHi
+        opLo := dayLo
+    // FLAT (scalp): every candle
+    if scalpOn
+        lastH.push(high)
+        lastL.push(low)
+        if lastH.size() > flatN
+            lastH.shift()
+            lastL.shift()
+        [isF, hiF, loF, nF] = f_flat(flat, flatHi, flatLo, nz(flatCnt, 0), close,
+             lastH.max(), lastL.min(), flatN, flatS * dAtr)
+        flat := isF
+        flatHi := hiF
+        flatLo := loF
+        flatCnt := nF
+    // FLAT (swing): once a day, yesterday and its 10 days
+    if first
+        [isSF, hiSF, loSF, nSF] = f_flat(sFlat, sFlatHi, sFlatLo, nz(sFlatCnt, 10), pdc,
+             hi10, lo10, 10, flatW * dAtr)
+        sFlat := isSF
+        sFlatHi := hiSF
+        sFlatLo := loSF
+        sFlatCnt := nSF
+
+// ── scalp book
+if engine and scalpOn
+    // out at STOP, at TARGET (profit taken and counted) or before the close
+    if tDir != 0
+        bool hitSL = tDir == 1 ? low <= tSL : high >= tSL
+        bool hitTg = tDir == 1 ? high >= tTgt : low <= tTgt
+        bool hitRn = tDir == 1 ? high >= tRun : low <= tRun
+        string why = ""
+        float px = close
+        if tDays > 0
+            why := "CLOSE"
+            px := open
+        else if hitSL
+            why := "STOP"
+            px := tDir == 1 ? math.min(open, tSL) : math.max(open, tSL)
+        else if hitTg
+            why := "TARGET"
+            px := tDir == 1 ? math.max(open, tTgt) : math.min(open, tTgt)
+        else if decide
+            why := "CLOSE"
+        if why != ""
+            float r = tDir * (px / tEnt - 1.0) * 100.0
+            bool runs = why == "TARGET" and not hitRn and not decide
+            string what = why != "TARGET" ? "SCALP closed at " + f_px(px) + ", " + why + " " + f_pct(r) :
+                 "SCALP TARGET reached at " + f_px(px) + ", take profit " + f_pct(r) +
+                 (hitRn ? ", RUNNER price reached too" : runs ? ", runner optional with STOP at entry " + f_px(tEnt) : "")
+            msg := f_join(msg, f_line(tDir, tTag, what, f_plan(tLvl, tDir == 1 ? "OPEN high" : "OPEN low", tTgt, tSL, tRun)))
+            lastRes := f_side(tDir) + " " + why + " " + f_pct(r)
+            if tDir == 1
+                nL += 1
+                wL += r > 0 ? 1 : 0
+                sL += r
+            else
+                nS += 1
+                wS += r > 0 ? 1 : 0
+                sS += r
+            deals.push(Deal.new(tBar, bar_index, tTime, time, tEnt, px, tDir, why, r, tEnd, high, low, tTip, "S", tTag))
+            rDir := runs ? tDir : 0
+            tDir := 0
+            exited := true
+    else if rDir != 0
+        // the optional runner: followed for information, never counted
+        bool back = rDir == 1 ? low <= tEnt : high >= tEnt
+        bool far  = rDir == 1 ? high >= tRun : low <= tRun
+        string why = ""
+        float px = close
+        if tDays > 0
+            why := "CLOSE"
+            px := open
+        else if back
+            why := "ENTRY"
+            px := rDir == 1 ? math.min(open, tEnt) : math.max(open, tEnt)
+        else if far
+            why := "RUNNER"
+            px := rDir == 1 ? math.max(open, tRun) : math.min(open, tRun)
+        else if decide
+            why := "CLOSE"
+        if why != ""
+            msg := f_join(msg, f_line(rDir, tTag, "SCALP runner ended at " + f_px(px) + ", " + why + " " +
+                 f_pct(rDir * (px / tEnt - 1.0) * 100.0) + ", not counted",
+                 f_plan(tLvl, rDir == 1 ? "OPEN high" : "OPEN low", tTgt, tEnt, tRun)))
+            rDir := 0
+            exited := true   // v8.2 rule kept: a trade carried overnight uses up the next day
+
+    // entry, the v8.2 rule word for word
+    int cand = 0
+    if tDir == 0 and not exited and not decided and not decide
+         and time >= openEnd and minsLeft >= 60 and not na(opHi)
+        cand := useLong and close > opHi ? 1 : useShort and close < opLo ? -1 : 0
+    pendDir := flat ? cand : 0
+    if cand != 0
+        float lvl = cand == 1 ? opHi : opLo
+        float stp = cand == 1 ? opLo : opHi
+        float tgt = 2.0 * close - stp
+        float run = close + cand * runR * math.abs(close - stp)
+        string tag  = f_tag(cand)
+        string plan = f_plan(lvl, cand == 1 ? "OPEN high" : "OPEN low", tgt, stp, run)
+        if flat
+            // blocked: shown in the table, one alert a day for each side
+            if not (cand == 1 ? toldL : toldS)
+                msg := f_join(msg, f_line(cand, tag, "SCALP candidate " + f_px(close) + " blocked by FLAT " +
+                     f_px(flatLo) + " to " + f_px(flatHi), plan + " | " + f_idx()))
+            toldL := toldL or cand == 1
+            toldS := toldS or cand == -1
+        else
+            tDir := cand
+            tEnt := close
+            tLvl := lvl
+            tSL  := stp
+            tTgt := tgt
+            tRun := run
+            tBar := bar_index
+            tTime := time
+            tEnd := cand == 1 ? low : high
+            tTag := tag
+            tTip := "SCALP " + f_side(cand) + " " + f_px(close) + "\n" + tag + " (" + f_idx() + ")\n" +
+                 str.replace_all(plan, " | ", "\n") + "\nPaper only, untested."
+            tDays := 0
+            msg := f_join(msg, f_line(cand, tag, "SCALP entry " + f_px(close), plan + " | " + f_idx()))
+
+// ── swing book, then the gray zones
+if engine
+    // out on a touch of STOP or RUNNER, or at the daily decision
+    if sDir != 0
+        bool hitSL = sDir == 1 ? low <= sSL : high >= sSL
+        bool hitRn = sDir == 1 ? high >= sRun : low <= sRun
+        float goal = sDir == 1 ? pdh : pdl
+        string why = ""
+        float px = close
+        if hitSL
+            why := "STOP"
+            px := sDir == 1 ? math.min(open, sSL) : math.max(open, sSL)
+        else if hitRn
+            why := "RUNNER"
+            px := sDir == 1 ? math.max(open, sRun) : math.min(open, sRun)
+        else if decide and sDays > 0
+            why := sDir * (close - goal) > 0 ? (sDir * (close / sEnt - 1.0) > 0 ? "TARGET" : "EXIT") :
+                 sDays >= (sDir == 1 ? holdL : holdS) ? "TIME" : ""
+        if why != ""
+            float r = sDir * (px / sEnt - 1.0) * 100.0
+            msg := f_join(msg, f_line(sDir, sTag, "SWING closed at " + f_px(px) + ", " + why + " " + f_pct(r),
+                 f_plan(sLvl, sDir == 1 ? "DAY low" : "DAY high", goal, sSL, sRun)))
+            sLastRes := f_side(sDir) + " " + why + " " + f_pct(r)
+            deals.push(Deal.new(sBar, bar_index, sTime, time, sEnt, px, sDir, why, r, sEnd, high, low, sTip, "W", sTag))
+            sDir := 0
+
+    // entry, one decision a day, the v8.2 rule word for word
+    if decide
+        decided := true
+        if sDir == 0 and not na(trend) and not na(dAtr)
+            int sd = useLong and close > trend and close < pdl ? 1 :
+                 useShort and close < trend and close > pdh ? -1 : 0
+            if sd != 0
+                float stp = close - sd * slAtr * dAtr
+                float run = close + sd * runAtr * dAtr
+                // the next exit check is tomorrow, against today's high (SHORT: low)
+                float tgt = sd == 1 ? math.min(dayHi, run) : math.max(dayLo, run)
+                string tag  = f_tag(sd)
+                string plan = f_plan(sd == 1 ? pdl : pdh, sd == 1 ? "DAY low" : "DAY high", tgt, stp, run)
+                // a close outside the swing band frees it at once
+                if sFlat and close <= sFlatHi and close >= sFlatLo
+                    sPendDir := sd
+                    msg := f_join(msg, f_line(sd, tag, "SWING candidate " + f_px(close) + " blocked by FLAT " +
+                         f_px(sFlatLo) + " to " + f_px(sFlatHi), plan + " | " + f_idx()))
+                else
+                    sDir := sd
+                    sEnt := close
+                    sLvl := sd == 1 ? pdl : pdh
+                    sSL  := stp
+                    sRun := run
+                    sBar := bar_index
+                    sTime := time
+                    sEnd := sd == 1 ? low : high
+                    sTag := tag
+                    sTip := "SWING " + f_side(sd) + " " + f_px(close) + "\n" + tag + " (" + f_idx() + ")\n" +
+                         str.replace_all(plan, " | ", "\n") + "\nTARGET is renewed daily. Paper only, untested."
+                    sDays := 0
+                    msg := f_join(msg, f_line(sd, tag, "SWING entry " + f_px(close) + ", max " +
+                         str.tostring(sd == 1 ? holdL : holdS) + " day(s)", plan + " | " + f_idx()))
+
+    // gray zone: scalp FLAT and no open scalp trade or runner
+    bool gray = scalpOn and flat and tDir == 0 and rDir == 0
+    if gray and not wasGray
+        zones.push(Zone.new(bar_index, time, bar_index, time, flatHi, flatLo))
+    else if gray or wasGray
+        if zones.size() > 0
+            Zone z = zones.last()
+            z.b2 := bar_index
+            z.t2 := time
+    wasGray := gray
+
+bool opDone = not na(openEnd) and not dayOver and (barstate.isconfirmed ? time_close : time) >= openEnd
+// Once today's decision is done, the next swing exit check uses today's high / low.
+float sTarget = sDir == 0 ? na : sDir == 1 ? math.min(decided ? dayHi : pdh, sRun) : math.max(decided ? dayLo : pdl, sRun)
+
+// ───────────────────────────── drawing layer
+// price range of the candles on the screen, plus a little room
+var float seenHi = na
+var float seenLo = na
+var int   seenN  = 0
+var int   seenB  = na
+if time >= chart.left_visible_bar_time and time <= chart.right_visible_bar_time
+    seenN  += 1
+    seenB  := na(seenB) ? bar_index : seenB
+    seenHi := na(seenHi) ? high : math.max(seenHi, high)
+    seenLo := na(seenLo) ? low : math.min(seenLo, low)
+float room = (seenHi - seenLo) * (100.0 / fit - 1.0) / 2.0
+float topY = seenHi + room
+float botY = seenLo - room
+
+var array<line>   lines  = array.new<line>()
+var array<label>  labels = array.new<label>()
+var array<box>    boxes  = array.new<box>()
+var array<float>  tagY   = array.new<float>()
+var array<string> tagT   = array.new<string>()
+var array<color>  tagC   = array.new<color>()
+var array<float>  feet   = array.new<float>()
+
+string pos = tblPos == "Bottom center" ? position.bottom_center : tblPos == "Top right" ? position.top_right : tblPos == "Top left" ? position.top_left :
+     tblPos == "Bottom right" ? position.bottom_right : position.bottom_left
+var table tbl = table.new(pos, 5, 5, bgcolor=color.new(#131722, 10), border_width=1)
+if barstate.isfirst and showTbl
+    table.merge_cells(tbl, 0, 0, 4, 0)
+    table.merge_cells(tbl, 0, 2, 4, 2)
+    table.merge_cells(tbl, 0, 4, 4, 4)
+
+f_cell(int col, int row, string txt, color c, string tip) =>
+    table.cell(tbl, col, row, txt, text_color=c, text_size=size.tiny, text_halign=text.align_left, tooltip=tip)
+f_head(int row, string txt, color bg, string tip) =>
+    table.cell(tbl, 0, row, txt, text_color=color.white, text_size=size.tiny, text_halign=text.align_left, bgcolor=color.new(bg, 25), tooltip=tip)
+
+f_lvl(float y) =>
+    na(y) ? "—" : f_px(y) + " (" + str.tostring(math.abs(y / close - 1.0) * 100.0, "0.0") + "%)"
+
+f_rec(string side, int n, int w, float s) =>
+    side + ": " + (n == 0 ? "no trades" : str.tostring(n) + " trades · " + str.tostring(math.round(100.0 * w / n)) + "% win · " + f_pct(s))
+
+// A price near the candles gets a line. Every price gets a label (same price twice shares one).
+f_level(int fromBar, float price, string name, color col, int width, string sty, bool zone) =>
+    int   x1 = math.max(fromBar, bar_index - 4900)
+    float y  = math.round_to_mintick(price)
+    if y >= botY and y <= topY
+        if zone
+            lines.push(line.new(x1, y, bar_index + 1, y, color=color.new(col, 85), width=10))
+        lines.push(line.new(x1, y, bar_index + 1, y, color=col, width=width, style=sty))
+    int at = tagY.indexof(y)
+    if at >= 0
+        tagC.set(at, col)
+        tagT.set(at, tagT.get(at) + " · " + name)
+    else
+        tagY.push(y)
+        tagC.push(col)
+        tagT.push(name)
+
+// Is this part of the screen free?
+f_free(float x1, float x2, float y1, float y2) =>
+    bool free = true
+    for s in used
+        if x1 < s.x2 and x2 > s.x1 and y1 < s.y2 and y2 > s.y1
+            free := false
+            break
+    free
+
+// One mark over or under a candle, only if it covers no other mark or label.
+f_put(int b, int t, bool above, float y, string txt, string sz, float pxX, float pxY, color col, string tip) =>
+    bool free = false
+    if t >= chart.left_visible_bar_time and t <= chart.right_visible_bar_time
+        int rows = 0
+        int wide = 0
+        for part in str.split(txt, "\n")
+            rows += 1
+            wide := math.max(wide, str.length(part))
+        float half = (wide == 1 ? 8.0 : 5.0 + (sz == size.small ? 4.0 : 3.4) * wide) * pxX
+        float h    = (rows == 1 ? 21.0 : sz == size.small ? 35.0 : 28.0) * pxY
+        float lo   = above ? y + 4.0 * pxY : y - 4.0 * pxY - h
+        free := f_free(b - half, b + half, lo, lo + h)
+        if free
+            used.push(Spot.new(b - half, b + half, lo, lo + h))
+            labels.push(label.new(t, na, txt, xloc=xloc.bar_time, yloc=above ? yloc.abovebar : yloc.belowbar,
+                 style=above ? label.style_label_down : label.style_label_up, color=col, textcolor=color.white,
+                 size=sz, tooltip=tip))
+            if not above
+                feet.push(y)
+    free
+
+// Entry mark: side and market tag, orange when against the market. One letter if there is no room.
+f_entry(int b, int t, int dir, float y, string book, string tag, float pxX, float pxY, string tip) =>
+    color col = tag == AGAINST ? C_WARN : dir == 1 ? C_SUP : C_RES
+    bool  put = f_put(b, t, dir == -1, y, (book == "W" ? "SWING " : "") + f_side(dir) + "\n" + str.replace_all(tag, " MARKET", ""), size.small, pxX, pxY, col, tip)
+    if not put
+        put := f_put(b, t, dir == -1, y, book == "W" ? "W" : dir == 1 ? "L" : "S", size.tiny, pxX, pxY, col, tip)
+    put
+
+// Gray zone of one FLAT stretch, clipped to the candles on screen.
+f_zone(Zone z, bool live, float pxX, float pxY) =>
+    int   endT = live ? time : z.t2
+    int   endB = live ? bar_index : z.b2
+    bool  cut = z.t1 < chart.left_visible_bar_time
+    int   t   = cut ? chart.left_visible_bar_time : z.t1
+    float x   = cut ? seenB : z.b1
+    float hi  = math.min(z.hi, seenHi)
+    float lo  = math.max(z.lo, seenLo)
+    bool  put = hi > lo and endT > t and z.t1 <= chart.right_visible_bar_time and boxes.size() < 500 and (live or endB - z.b1 >= 3)
+    if put
+        boxes.push(box.new(t, hi, endT, lo, xloc=xloc.bar_time, border_color=na, bgcolor=C_ZONE))
+        if endB - x >= 28.0 * pxX
+            for side = 0 to 1
+                float y = side == 0 ? hi + 1.0 * pxY : lo - 22.0 * pxY
+                if f_free(x + 4.0 * pxX, x + 42.0 * pxX, y, y + 21.0 * pxY)
+                    used.push(Spot.new(x + 4.0 * pxX, x + 42.0 * pxX, y, y + 21.0 * pxY))
+                    labels.push(label.new(t, side == 0 ? hi : lo, "FLAT", xloc=xloc.bar_time, style=side == 0 ? label.style_label_lower_left : label.style_label_upper_left,
+                         color=C_FLAT, textcolor=color.white, size=size.small, tooltip="FLAT: sideways, no new scalp signal.\nIt lasts until a candle closes outside " + f_px(z.lo) + " to " + f_px(z.hi)))
+                    if side == 1
+                        feet.push(lo)
+                    break
+    put
+
+// Label heights: each at its own line, moved as little as possible, gap kept.
+f_spread(array<float> want, float gapY, float lo, float hi) =>
+    array<float> at = array.new<float>()
+    int n = want.size()
+    if n > 0
+        for k = 0 to n - 1
+            float best = na
+            for i = 0 to k
+                float sum = 0.0
+                float cap = na
+                for j = i to n - 1
+                    sum += want.get(j) - j * gapY
+                    if j >= k
+                        cap := na(cap) ? sum / (j - i + 1) : math.min(cap, sum / (j - i + 1))
+                best := na(best) ? cap : math.max(best, cap)
+            at.push(math.max(lo + k * gapY, math.min(hi - (n - 1 - k) * gapY, best + k * gapY)))
+    at
+
+f_box(int t1, int t2, float p1, float p2, color col, int clear) =>
+    float hi = math.min(math.max(p1, p2), topY)
+    float lo = math.max(math.min(p1, p2), botY)
+    if hi > lo and boxes.size() < 500 and t2 >= chart.left_visible_bar_time and t1 <= chart.right_visible_bar_time
+        boxes.push(box.new(t1, hi, t2, lo, xloc=xloc.bar_time, border_color=na, bgcolor=color.new(col, clear)))
+
+string allLvls = ""
+if barstate.islast
+    for ln in lines
+        ln.delete()
+    lines.clear()
+    for lb in labels
+        lb.delete()
+    labels.clear()
+    for bx in boxes
+        bx.delete()
+    boxes.clear()
+    tagY.clear()
+    tagT.clear()
+    tagC.clear()
+
+    [opS, opR] = f_sr(opDone ? opHi : na, opDone ? opLo : na, na)
+    [dS, dR]   = f_sr(dayOver ? dayHi : pdh, dayOver ? dayLo : pdl, dayOver ? dayCl : pdc)
+    [wkS, wkR] = f_sr(pwh, pwl, pwc)
+    [moS, moR] = f_sr(pmh, pml, pmc)
+    [yrS, yrR] = f_sr(yrH, yrL, na)
+    array<string> names  = array.from("OPEN", "DAY", "WEEK", "MONTH", "YEAR")
+    array<bool>   shown  = array.from(useOpen, useDay, useWeek, useMonth, useYear)
+    array<float>  res    = array.from(opR, dR, wkR, moR, yrR)
+    array<float>  sup    = array.from(opS, dS, wkS, moS, yrS)
+    array<int>    starts = array.from(dayBar, dayOver ? dayBar : dayPrev, weekPrev, monthPrev, 0)
+    array<int>    widths = array.from(1, 1, 2, 3, 3)
+    for [i, nm] in names
+        if shown.get(i)
+            for side = 0 to 1
+                float y = side == 0 ? res.get(i) : sup.get(i)
+                color c = side == 0 ? C_RES : C_SUP
+                string txt = nm + (side == 0 ? " R" : " S")
+                bool near = i < 2 or (y >= botY and y <= topY) or math.abs(y / close - 1.0) * 100.0 <= (scalpLvl ? 1 : 2) * maxDraw
+                if near and not na(y)
+                    f_level(starts.get(i), y, txt, c, widths.get(i), i == 0 ? line.style_dotted : line.style_solid, showZone)
+                allLvls += "\n" + txt + " " + f_lvl(y)
+
+    // TARGET is the thick line, RUNNER a thin dotted reference.
+    if tDir != 0
+        f_level(tBar, tEnt, "SCALP ENTRY", C_ENT, 2, line.style_solid, false)
+        f_level(tBar, tSL, "SCALP STOP", C_RES, 2, line.style_dashed, false)
+        f_level(tBar, tTgt, "SCALP TARGET take profit", C_SUP, 3, line.style_solid, false)
+        f_level(tBar, tRun, "SCALP RUNNER optional", C_RUN, 1, line.style_dotted, false)
+    else if rDir != 0
+        f_level(tBar, tEnt, "SCALP ENTRY = runner stop", C_ENT, 2, line.style_solid, false)
+        f_level(tBar, tTgt, "SCALP TARGET ✓ taken", C_SUP, 1, line.style_solid, false)
+        f_level(tBar, tRun, "SCALP RUNNER optional", C_RUN, 1, line.style_dotted, false)
+    if sDir != 0
+        f_level(sBar, sEnt, "SWING ENTRY", C_ENT, 2, line.style_solid, false)
+        f_level(sBar, sSL, "SWING STOP", C_RES, 2, line.style_dashed, false)
+        f_level(sBar, sTarget, "SWING TARGET take profit", C_SUP, 3, line.style_solid, false)
+        f_level(sBar, sRun, "SWING RUNNER optional", C_RUN, 1, line.style_dotted, false)
+
+    // Price labels beside lines; far prices share an edge box.
+    float hiEnd = seenHi
+    float loEnd = seenLo
+    string farUp = ""
+    string farDn = ""
+    array<int>   ids  = array.new<int>()
+    array<float> want = array.new<float>()
+    for i in tagY.sort_indices(order.ascending)
+        float  y   = tagY.get(i)
+        string txt = f_px(y) + " " + tagT.get(i)
+        if y > topY
+            farUp := "▲ " + txt + (farUp == "" ? "" : "\n") + farUp
+        else if y < botY
+            farDn := "▼ " + txt + (farDn == "" ? "" : "\n") + farDn
+        else
+            ids.push(i)
+            want.push(y)
+            hiEnd := math.max(hiEnd, y)
+            loEnd := math.min(loEnd, y)
+    float gapY = (hiEnd - loEnd) * lblGap
+    float pxY  = gapY / 23.0
+    float pxX  = math.max(seenN, 1) / 800.0
+    float xLbl = bar_index + 1 + 5.0 * pxX
+    used.clear()
+    array<float> at = f_spread(want, gapY, loEnd + (farDn == "" ? 0.0 : gapY / 2.0), hiEnd - (farUp == "" ? 0.0 : gapY / 2.0))
+    for [k, y] in at
+        int i = ids.get(k)
+        labels.push(label.new(bar_index + 1, y, f_px(tagY.get(i)) + " " + tagT.get(i), style=label.style_label_left,
+             color=tagC.get(i), textcolor=color.white, size=size.tiny))
+        used.push(Spot.new(xLbl, 1e9, y - 9.0 * pxY, y + 9.0 * pxY))
+    if farUp != ""
+        labels.push(label.new(bar_index + 1, hiEnd, farUp, style=label.style_label_lower_left, color=C_FLAT, textcolor=color.white,
+             size=size.tiny, textalign=text.align_left))
+        used.push(Spot.new(xLbl, 1e9, hiEnd, hiEnd + 80.0 * pxY))
+    if farDn != ""
+        labels.push(label.new(bar_index + 1, loEnd, farDn, style=label.style_label_upper_left, color=C_FLAT, textcolor=color.white,
+             size=size.tiny, textalign=text.align_left))
+        used.push(Spot.new(xLbl, 1e9, loEnd - 80.0 * pxY, loEnd))
+
+    // Open trades first, then closed trades from the newest, then FLAT zones.
+    feet.clear()
+    if tDir != 0
+        f_entry(tBar, tTime, tDir, tEnd, "S", tTag, pxX, pxY, tTip)
+        if showBoxes
+            f_box(tTime, time, tEnt, tSL, C_RES, 85)
+            f_box(tTime, time, tEnt, tTgt, C_SUP, 80)
+            f_box(tTime, time, tTgt, tRun, C_SUP, 94)
+    else if rDir != 0 and showBoxes
+        f_box(tTime, time, tTgt, tRun, C_SUP, 94)
+    if sDir != 0
+        f_entry(sBar, sTime, sDir, sEnd, "W", sTag, pxX, pxY, sTip)
+        if showBoxes
+            f_box(sTime, time, sEnt, sSL, C_RES, 85)
+            f_box(sTime, time, sEnt, sTarget, C_SUP, 80)
+            f_box(sTime, time, sTarget, sRun, C_SUP, 94)
+    if deals.size() > 0
+        int onScreen = 0
+        for i = deals.size() - 1 to 0
+            Deal q = deals.get(i)
+            if q.t2 < chart.left_visible_bar_time
+                break
+            if q.t1 <= chart.right_visible_bar_time
+                onScreen += 1
+                bool  up   = q.dir == 1
+                color colX = q.res > 0 ? C_SUP : q.res < 0 ? C_RES : C_FLAT
+                // marks for the newest 150 trades on screen: more would not fit and would slow the chart
+                if onScreen <= 150
+                    string tip = (q.book == "W" ? "SWING " : "SCALP ") + f_side(q.dir) + " " + f_px(q.p1) + " closed at " + f_px(q.p2) +
+                         "\n" + q.why + " " + f_pct(q.res) + "\n" + q.tag + " at entry"
+                    for txt in array.from(q.why + "\n" + f_pct(q.res), f_pct(q.res), "X")
+                        if f_put(q.b2, q.t2, up, up ? q.hi2 : q.lo2, txt, size.tiny, pxX, pxY, colX, tip)
+                            break
+                        if f_put(q.b2, q.t2, not up, up ? q.lo2 : q.hi2, txt, size.tiny, pxX, pxY, colX, tip)
+                            break
+                    f_entry(q.b1, q.t1, q.dir, q.end1, q.book, q.tag, pxX, pxY, q.tip)
+                if showBoxes
+                    f_box(q.t1, q.t2, q.p1, q.p2, colX, 85)
+    if showFlat and zones.size() > 0
+        for i = zones.size() - 1 to 0
+            Zone z = zones.get(i)
+            bool live = wasGray and i == zones.size() - 1
+            if z.t2 < chart.left_visible_bar_time and not live
+                break
+            f_zone(z, live, pxX, pxY)
+
+    if showTbl and feet.size() > 0
+        float foot = feet.min() - (hiEnd - loEnd) * 0.09
+        if foot < loEnd
+            lines.push(line.new(bar_index - 1, foot, bar_index, foot, color=color.new(color.gray, 100)))
+
+// ───────────────────────────── table
+if barstate.islast and showTbl
+    string paper = "v8.3 is UNTESTED, v8.2 too. v8.1 was tested and failed: scalp PF 1.08 with its filter, 0.89 without; swing LONG 1.18, SHORT 1.31 (2005-2021) then 0.87. 1.30 was needed."
+    string warn = not chart.is_standard ? " · ⚠ these candles are not real prices, use normal candles" :
+         syminfo.session == session.extended ? " · ⚠ turn extended hours off, the last-hour rule may fail" : ""
+    f_head(0, "MARKET " + f_idx() + (na(mkt) ? "" : mkt == 0 ? " · " + f_tag(1) : " · LONG: " + f_tag(1) + " · SHORT: " + f_tag(-1)) + warn, warn != "" ? C_WARN : mkt == 1 ? C_SUP : mkt == -1 ? C_RES : C_WAIT,
+         "A tag for each signal, it blocks nothing. An orange mark on the chart is a signal against the market.")
+
+    string scalpNow = not scalpOn ? "SCALP · n/a on this timeframe" :
+         tDir != 0 ? "SCALP · " + f_side(tDir) + " " + f_px(tEnt) + " · " + f_pct(tDir * (close / tEnt - 1.0) * 100.0) + " · " + tTag :
+         rDir != 0 ? "SCALP · TARGET taken · optional runner " + f_side(rDir) + " " + f_pct(rDir * (close / tEnt - 1.0) * 100.0) :
+         pendDir != 0 ? "SCALP · " + f_side(pendDir) + " candidate blocked by FLAT · " + f_tag(pendDir) :
+         flat ? "SCALP · FLAT · sideways" : "SCALP · WAIT · last: " + lastRes
+    f_head(1, scalpNow, tDir == 1 or rDir == 1 ? C_SUP : tDir == -1 or rDir == -1 ? C_RES : pendDir != 0 ? C_WARN : flat ? C_FLAT : C_WAIT,
+         "LONG/SHORT: scalp trade open. FLAT: sideways, no new signal until a close outside the gray zone. Candidate blocked by FLAT: signal existed, FLAT vetoed it.\n\nClosed scalp trades on this chart, stock price only, without costs, not a test:\n" + f_rec("LONG", nL, wL, sL) + "\n" + f_rec("SHORT", nS, wS, sS))
+    bool inS = tDir != 0 or rDir != 0
+    f_cell(1, 1, (rDir != 0 ? "RUNNER STOP " : "STOP ") + f_lvl(tDir != 0 ? tSL : rDir != 0 ? tEnt : na), C_RES, "")
+    f_cell(2, 1, (rDir != 0 ? "TARGET ✓ taken " : "TARGET take profit ") + f_lvl(inS ? tTgt : na), C_SUP, "The main profit zone. The premium decides: +25% to +50% is enough even before this price.")
+    f_cell(3, 1, "RUNNER optional " + f_lvl(inS ? tRun : na), color.silver, "Only a reference for a contract or two left open after TARGET. Not a price to wait for, not counted.")
+    f_cell(4, 1, "PAPER ONLY", C_WARN, paper)
+    string scalpNext = not scalpOn ? "" :
+         tDir != 0 ? "Take profit at TARGET, or once the premium shows +25% to +50%. Out " + str.tostring(early) + " min before the close at the latest" :
+         rDir != 0 ? "Profit taken at TARGET. A runner is optional: its stop is the entry" :
+         pendDir != 0 ? f_side(pendDir) + " candidate " + (pendDir == 1 ? "over" : "under") + " the open range, FLAT " + f_px(flatLo) + " to " + f_px(flatHi) + ": fires on a close outside" :
+         exited or decided ? "Next trade: next session" :
+         minsLeft < 60 ? "No new scalp in the last hour" :
+         flat ? "Sideways " + f_px(flatLo) + " to " + f_px(flatHi) + ", no LONG or SHORT" :
+         not opDone ? "Waits for the first " + str.tostring(openReal) + " minutes" :
+         (useLong ? "LONG over " + f_px(opHi) : "") + (useLong and useShort ? ", " : "") +
+         (useShort ? "SHORT under " + f_px(opLo) : "")
+    f_cell(0, 2, scalpNext, color.white, "")
+
+    string swingNow = sDir != 0 ? "SWING · " + f_side(sDir) + " " + f_px(sEnt) + " · " +
+         f_pct(sDir * (close / sEnt - 1.0) * 100.0) + " · day " + str.tostring(sDays) + " · " + sTag :
+         sPendDir != 0 ? "SWING · " + f_side(sPendDir) + " candidate blocked by FLAT · " + f_tag(sPendDir) :
+         sFlat ? "SWING · FLAT · sideways" : "SWING · WAIT · last: " + sLastRes
+    f_head(3, swingNow, sDir == 1 ? C_SUP : sDir == -1 ? C_RES : sPendDir != 0 ? C_WARN : sFlat ? C_FLAT : C_WAIT,
+         "The swing book runs on every chart; one decision a day, " + str.tostring(early) + " min before the close. Record limited to chart history.")
+    f_cell(1, 3, "STOP " + f_lvl(sDir == 0 ? na : sSL), C_RES, "")
+    f_cell(2, 3, "TARGET take profit " + f_lvl(sTarget), C_SUP, "Renewed daily: yesterday's high (SHORT: low). The trade ends when a day closes beyond it.")
+    f_cell(3, 3, "RUNNER optional " + f_lvl(sDir == 0 ? na : sRun), color.silver, "The far price. A touch closes what is still open.")
+    f_cell(4, 3, "PAPER ONLY", C_WARN, paper)
+    bool up = close > trend
+    string swingNext = na(trend) or na(dAtr) ? "No swing signal: this symbol has fewer than " + str.tostring(maLen) + " completed daily candles" :
+         "Trend " + (up ? "UP" : "DOWN") + ", " + str.tostring(maLen) + "-day average " + f_px(trend) + " · " +
+         (sDir != 0 ? "Exit: day closes " + (sDir == 1 ? "above " : "below ") + f_px(sTarget) +
+             ", or after " + str.tostring(sDir == 1 ? holdL : holdS) + " day(s)" :
+         sPendDir != 0 ? f_side(sPendDir) + " candidate, FLAT " + f_px(sFlatLo) + " to " + f_px(sFlatHi) :
+         up ? (useLong ? "LONG if today closes under " + f_px(pdl) : "LONG is off") :
+              (useShort ? "SHORT if today closes over " + f_px(pdh) : "SHORT is off"))
+    f_cell(0, 4, swingNext, color.white, "Levels and their distance from the price:" + allLvls)
+
+// ───────────────────────────── alerts
+// ONE alert is enough: Condition "SR v8.3" → "Any alert() function call".
+if barstate.isconfirmed and msg != ""
+    alert(msg, alert.freq_once_per_bar_close)
