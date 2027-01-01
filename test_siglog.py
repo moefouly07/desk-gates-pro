@@ -2,8 +2,8 @@
 import contextlib
 import io
 import itertools
-import os
 import random
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
