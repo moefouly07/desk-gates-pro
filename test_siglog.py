@@ -1,5 +1,6 @@
 """Tests for siglog.py. Run: python3 -m unittest test_siglog"""
 import itertools
+import math
 import random
 import tempfile
 import unittest
@@ -150,6 +151,17 @@ class Signals(Case):
         self.assertAlmostEqual(siglog.by_luck(3, 4, 1, 4), 34 / 70)     # the lady tasting tea
         self.assertAlmostEqual(siglog.by_luck(4, 4, 0, 4), 2 / 70)
         self.assertAlmostEqual(siglog.by_luck(5, 10, 5, 10), 1)
+
+    def test_luck_is_exactly_the_textbook_formula(self):
+        def textbook(a, n, b, m):
+            hits, ways = a + b, math.comb(n + m, a + b)
+            chances = [math.comb(n, x) * math.comb(m, hits - x) / ways for x in range(max(0, hits - m), min(n, hits) + 1)]
+            limit = math.comb(n, a) * math.comb(m, b) / ways * (1 + 1e-9)
+            return sum(c for c in chances if c <= limit)
+        sizes = range(9)                # with empty sides, no hits and nothing but hits
+        cases = [(a, n, b, m) for n in sizes for m in sizes for a in range(n + 1) for b in range(m + 1)]
+        for case in cases + [(330, 700, 210, 500), (0, 700, 0, 500), (700, 700, 500, 500)]:
+            self.assertEqual(siglog.by_luck(*case), textbook(*case), case)
 
 
 class Clock(unittest.TestCase):
