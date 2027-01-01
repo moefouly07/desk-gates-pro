@@ -631,11 +631,15 @@ f_free(float x1, float x2, float y1, float y2) =>
             break
     free
 
-// Is there room for the smallest mark (one tiny letter)? It lies inside the area of every larger text
-// on the same side, so if it does not fit, nothing does.
+// Quick no: could any mark go here? The area tested lies strictly inside the area of every mark f_put
+// draws on this side (half width 8 or more, height 21 or more, 4 from the candle), by far more than
+// rounding. So if it is taken, every mark is refused anyway. If it is free, f_put still decides.
 f_fits(int b, int t, bool above, float y, float pxX, float pxY) =>
-    float lo = above ? y + 4.0 * pxY : y - 4.0 * pxY - 21.0 * pxY
-    t >= chart.left_visible_bar_time and t <= chart.right_visible_bar_time and f_free(b - 8.0 * pxX, b + 8.0 * pxX, lo, lo + 21.0 * pxY)
+    bool free = false
+    if t >= chart.left_visible_bar_time and t <= chart.right_visible_bar_time
+        float lo = above ? y + 5.0 * pxY : y - 24.0 * pxY
+        free := f_free(b - 7.5 * pxX, b + 7.5 * pxX, lo, lo + 19.0 * pxY)
+    free
 
 // One mark over or under a candle, only if it covers no other mark or label.
 f_put(int b, int t, bool above, float y, string txt, string sz, float pxX, float pxY, color col, string tip) =>
@@ -662,8 +666,8 @@ f_put(int b, int t, bool above, float y, string txt, string sz, float pxX, float
 // Entry mark: side and market tag, orange when against the market. One letter if there is no room.
 f_entry(int b, int t, int dir, float y, string book, string tag, float pxX, float pxY, string tip) =>
     color col = tag == AGAINST ? C_WARN : dir == 1 ? C_SUP : C_RES
-    bool  put = false
-    if f_fits(b, t, dir == -1, y, pxX, pxY)
+    bool  put = f_fits(b, t, dir == -1, y, pxX, pxY)
+    if put
         put := f_put(b, t, dir == -1, y, (book == "W" ? "SWING " : "") + f_side(dir) + "\n" + str.replace_all(tag, " MARKET", ""), size.small, pxX, pxY, col, tip)
         if not put
             put := f_put(b, t, dir == -1, y, book == "W" ? "W" : dir == 1 ? "L" : "S", size.tiny, pxX, pxY, col, tip)
@@ -843,9 +847,12 @@ if barstate.islast
                         string tip = (q.book == "W" ? "SWING " : "SCALP ") + f_side(q.dir) + " " + f_px(q.p1) + " closed at " + f_px(q.p2) +
                              "\n" + q.why + " " + f_pct(q.res) + "\n" + q.tag + " at entry"
                         for txt in array.from(q.why + "\n" + f_pct(q.res), f_pct(q.res), "X")
-                            if roomA and f_put(q.b2, q.t2, up, up ? q.hi2 : q.lo2, txt, size.tiny, pxX, pxY, colX, tip)
-                                break
-                            if roomB and f_put(q.b2, q.t2, not up, up ? q.lo2 : q.hi2, txt, size.tiny, pxX, pxY, colX, tip)
+                            bool done = false
+                            if roomA
+                                done := f_put(q.b2, q.t2, up, up ? q.hi2 : q.lo2, txt, size.tiny, pxX, pxY, colX, tip)
+                            if roomB and not done
+                                done := f_put(q.b2, q.t2, not up, up ? q.lo2 : q.hi2, txt, size.tiny, pxX, pxY, colX, tip)
+                            if done
                                 break
                     f_entry(q.b1, q.t1, q.dir, q.end1, q.book, q.tag, pxX, pxY, q.tip)
                 if showBoxes
