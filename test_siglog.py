@@ -1,10 +1,14 @@
 """Tests for siglog.py. Run: python3 -m unittest test_siglog"""
+import contextlib
+import io
 import itertools
+import os
 import random
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 import siglog
 
@@ -241,6 +245,86 @@ class Lottery(Case):
                 before = w["limit"]
                 if w["over"] or len(tickets) > 30 or before < 5:
                     break
+
+
+class OpenPrompt(Case):
+    """The prompt does not parse old lines again. It must still see exactly what is in the file."""
+    def setUp(self):
+        super().setUp()
+        self.say("spy l 727.64 a sr sc +m bounced", "qqq s 520 r", "1 +25")
+
+    def fresh(self):
+        """Read by the open prompt, then by one that has just started: same rows, same warnings."""
+        def once():
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                return siglog.read(), out.getvalue()
+        kept = once()
+        with mock.patch.dict(siglog.SEEN, data=b"", rows=[], bad=[], next=1):
+            new = once()
+        self.assertEqual(kept, new)
+        return kept
+
+    def test_old_lines_are_not_parsed_again(self):
+        self.fresh()
+        with mock.patch.object(siglog.json, "loads", side_effect=AssertionError("parsed again")):
+            self.say("list")
+
+    def test_line_added_by_another_program(self):
+        other = siglog.LOG.read_bytes().splitlines(True)[1].replace(b"QQQ", b"AMD").replace(b'"id": 2', b'"id": 3')
+        with open(siglog.LOG, "ab") as f:
+            f.write(other)
+        self.assertEqual(len(self.fresh()[0]), 4)
+        self.assertIn("#4  TSLA", self.say("tsla l 400 a"))
+        self.fresh()
+
+    def test_same_size_edit_with_the_old_time(self):
+        self.fresh()
+        st = os.stat(siglog.LOG)
+        siglog.LOG.write_bytes(siglog.LOG.read_bytes().replace(b"SPY", b"XYZ"))
+        os.utime(siglog.LOG, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(self.fresh()[0][0]["symbol"], "XYZ")
+
+    def test_cut_short_then_repaired(self):
+        siglog.LOG.write_bytes(siglog.LOG.read_bytes()[:-9])
+        for _ in range(2):
+            rows, warning = self.fresh()
+            self.assertEqual((len(rows), warning), (2, "WARNING: line 3 of log.jsonl cannot be read and was left out.\n"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.say("2 stop")
+        rows, warning = self.fresh()
+        self.assertEqual((len(rows), warning.count("line 3 of")), (3, 1))
+
+    def test_replaced_deleted_and_new_line_ends(self):
+        whole = siglog.LOG.read_bytes()
+        new = siglog.LOG.with_name("new")
+        new.write_bytes(whole.splitlines(True)[1])
+        os.replace(new, siglog.LOG)
+        self.assertEqual(len(self.fresh()[0]), 1)
+        siglog.LOG.write_bytes(whole.replace(b"\n", b"\r\n") + b"junk\r\n")
+        self.assertIn("line 4 of", self.fresh()[1])
+        siglog.LOG.unlink()
+        self.assertEqual(self.fresh(), ([], ""))
+        self.assertIn("#1  AMD", self.say("amd l 100 a"))
+
+    def test_failed_write(self):
+        class Full:
+            """A disk that takes half of the line and is then full."""
+            def __init__(self, f): self.f = f
+            def __enter__(self): return self
+            def __exit__(self, *_): self.f.close()
+            def __getattr__(self, name): return getattr(self.f, name)
+            def write(self, data):
+                self.f.write(data[:len(data) // 2])
+                self.f.flush()
+                raise OSError("disk full")
+        real = open
+        with mock.patch.object(siglog, "open", lambda *a: Full(real(*a)), create=True), self.assertRaises(OSError):
+            siglog.handle("amd l 100 a", NOW)
+        rows, warning = self.fresh()
+        self.assertEqual((len(rows), "line 4 of" in warning), (3, True))
+        with mock.patch.object(siglog.os, "fsync", side_effect=OSError("disk gone")), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(OSError):
+            siglog.handle("amd l 100 a", NOW)
+        self.assertEqual(len(self.fresh()[0]), 4)           # it did reach the file, so it counts
 
 
 if __name__ == "__main__":

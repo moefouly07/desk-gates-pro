@@ -104,16 +104,26 @@ def from_et(text, now):
 
 
 # ---------------------------------------------------------------- file: read all, add one line
+SEEN = {"data": b"", "rows": [], "bad": [], "next": 1}      # what the prompt has parsed so far
+
+
 def read():
-    rows = []
-    if LOG.exists():
-        for i, raw in enumerate(LOG.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
-            if raw.strip():
-                try:
-                    rows.append(json.loads(raw))
-                except ValueError:
-                    print(f"WARNING: line {i} of {LOG.name} cannot be read and was left out.")
-    return rows
+    """Every line of the log. The file is read each time, but only what was added since the last time is parsed."""
+    data = LOG.read_bytes() if LOG.exists() else b""
+    if not (SEEN["data"].endswith(b"\n") and data.startswith(SEEN["data"])):    # anything else changed: start over
+        SEEN.update(data=b"", rows=[], bad=[], next=1)
+    text = data[len(SEEN["data"]):].decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    rows, bad = [], []
+    for i, raw in enumerate(text.split("\n"), SEEN["next"]):
+        if raw.strip():
+            try:
+                rows.append(json.loads(raw))
+            except ValueError:
+                bad.append(i)
+    SEEN.update(data=data, rows=SEEN["rows"] + rows, bad=SEEN["bad"] + bad, next=SEEN["next"] + text.count("\n"))
+    for i in SEEN["bad"]:
+        print(f"WARNING: line {i} of {LOG.name} cannot be read and was left out.")
+    return list(SEEN["rows"])           # a copy, add() puts its new line in it
 
 
 def add(rows, now, do, **data):
@@ -453,6 +463,8 @@ def main():
             print(handle(" ".join(sys.argv[1:])))
         except Refused as e:
             sys.exit(f"NOT WRITTEN. {e}")
+        finally:
+            SEEN.clear()                # one line, then the end: nothing to keep, and Python closes faster
         return
     print(f"Log: {LOG}\nType a signal, help, report or quit.")
     while True:
