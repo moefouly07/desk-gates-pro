@@ -292,9 +292,13 @@ def by_luck(a, n, b, m):
     """Fisher's exact test, two-sided: the share of logs this size that show a gap at least this rare
     when the choice makes no difference."""
     hits, ways = a + b, math.comb(n + m, a + b)
-    def chance(x):
-        return math.comb(n, x) * math.comb(m, hits - x) / ways
-    return sum(chance(x) for x in range(max(0, hits - m), min(n, hits) + 1) if chance(x) <= chance(a) * (1 + 1e-9))
+    low, high = max(0, hits - m), min(n, hits)
+    part, chances = math.comb(n, low) * math.comb(m, hits - low), []
+    for x in range(low, high + 1):      # whole numbers: each step divides evenly, so nothing is rounded on the way
+        chances.append(part / ways)
+        part = part * ((n - x) * (hits - x)) // ((x + 1) * (m - hits + x + 1))
+    limit = chances[a - low] * (1 + 1e-9)
+    return sum(c for c in chances if c <= limit)
 
 
 def verdict(name, a, n, b, m, first, second):
