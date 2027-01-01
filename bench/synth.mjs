@@ -2,8 +2,13 @@
 // Nothing here says anything about profitability.
 const TZ = 'America/New_York';
 const fmt = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-export function etParts(ms) { const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map(x => [x.type, x.value])); return { d: `${p.year}-${p.month}-${p.day}`, h: +p.hour, m: +p.minute }; }
-export function etToUtc(date, hh, mm) { // date 'YYYY-MM-DD'
+// The formatter is slow, so it is asked once per UTC hour: New York only ever changes its clock on a whole hour.
+const offs = new Map();
+function off(ms) { const k = Math.floor(ms / 3600e3); let o = offs.get(k); if (o === undefined) { const p = Object.fromEntries(fmt.formatToParts(new Date(k * 3600e3)).map(x => [x.type, x.value])); offs.set(k, o = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - k * 3600e3); } return o; }
+export function etParts(ms) { const d = new Date(ms + off(ms)); return { d: d.toISOString().slice(0, 10), h: d.getUTCHours(), m: d.getUTCMinutes() }; }
+const utcs = new Map();   // each day's open and close are asked for once per candle
+export function etToUtc(date, hh, mm) { const k = `${date} ${hh}:${mm}`; let t = utcs.get(k); if (t === undefined) utcs.set(k, t = findUtc(date, hh, mm)); return t; }
+function findUtc(date, hh, mm) { // date 'YYYY-MM-DD'
   const guess = Date.parse(`${date}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00Z`);
   for (const off of [4, 5]) { const t = guess + off * 3600e3; const p = etParts(t); if (p.d === date && p.h === hh && p.m === mm) return t; }
   throw new Error('time ' + date);
