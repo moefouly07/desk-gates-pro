@@ -1,6 +1,11 @@
 // Runs a Pine file offline in the pinets emulator, on made-up candles. Not TradingView: its time is emulator time.
 import { PineTS } from 'pinets'; import fs from 'fs'; import { build, SynthProvider, etParts, etToUtc } from './synth.mjs';
 export { etParts, etToUtc };
+// The emulator builds a new date formatter for every candle and every date call. Formatters never change, so equal ones are shared
+// (locale and all options are the key; a locale that is not plain text is not shared).
+const Real = Intl.DateTimeFormat, made = new Map();
+Intl.DateTimeFormat = function (loc, o) { if (loc !== undefined && typeof loc !== 'string') return new Real(loc, o); const k = JSON.stringify([loc, o]); let f = made.get(k); if (!f) made.set(k, f = new Real(loc, o)); return f; };
+Object.setPrototypeOf(Intl.DateTimeFormat, Real); Intl.DateTimeFormat.prototype = Real.prototype;
 export const SYM = { 'NASDAQ:TEST': { px: 250, beta: 1.5, idio: 0.0006, vol: 40000 }, 'AMEX:SPY': { px: 600, beta: 1, idio: 0.00012, vol: 300000 }, 'NASDAQ:QQQ': { px: 520, beta: 1.25, idio: 0.0002, vol: 200000 } };
 // Two emulator gaps are patched in the TEST COPY ONLY (never in the delivered file):
 //  1. it runs the whole script inside each request.security context, so the
