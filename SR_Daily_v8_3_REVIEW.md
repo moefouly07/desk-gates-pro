@@ -4,7 +4,7 @@
 
 ## 1. What was checked
 
-**Compile.** `SR_Daily_v8_3_Strategy.pine` compiled and ran on TradingView on 2027-01-02. After that only the chart was cleaned up, in both files, and in this form they are compile-unverified: TradingView could not be reached from where this was built. If it reports an error, the message and its line number are enough to fix it.
+**Compile.** Both files compile and run on TradingView without an error, tested there by hand on 2027-01-02. TradingView can not be reached from where they are built, so after any later change they count as compile-unverified again until they were tried there. If TradingView reports an error, the message and its line number are enough to fix it.
 
 Remove the old copy from the chart and add the new one. A copy that is updated in place keeps its drawings behind the candles, and the table can not be read there.
 
@@ -23,7 +23,7 @@ Checked offline:
 
 All of this shows that the code does what it says. It says nothing about profit.
 
-Not checked: this form of the two files on TradingView, its speed there, extended hours and half days.
+Not checked: speed on TradingView, extended hours and half days.
 
 ## 2. Decisions
 
@@ -144,7 +144,7 @@ In file order. Every line that differs between the two files is covered by a row
 | v8.2 lines | v8.3 lines | Change |
 |---|---|---|
 | 3-6 | 3 | Title says v8.3. |
-| 8-26 | 5-14 | STATUS block: v8.1 failed, v8.2 never tested, v8.3 did not pass its first offline run. What was compiled and what was not. |
+| 8-26 | 5-14 | STATUS block: v8.1 failed, v8.2 never tested, v8.3 did not pass its first offline run, and it compiles on TradingView. |
 | 28-35 | 16-36 | Rules A and B, then five more changes, in place of the v8.2 list. The lines about the removed filter and SKIP marks are gone. |
 | new | 53-54 | New: the v8.1 scalp numbers do not describe v8.3, because v8.3 needs volume and exits earlier. The v8.1 numbers themselves (38-52) are kept word for word. |
 | 53-54 | 56-58 | Scalp STOP and TARGET count on a touch, and so does RUNNER. |

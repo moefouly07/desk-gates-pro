@@ -2,9 +2,9 @@
 // ═══════════════════════════════════════════════════════════════════════════
 //  SR Daily v8.3 STRATEGY TEST. PAPER ONLY. A measuring tool, not a signal.
 //
-//  STATUS: this version is COMPILE-UNVERIFIED on TradingView at delivery
-//  (2027-01-02). The version before it compiled and ran there on SPY Daily.
-//  Only the drawing changed since: rules, orders and trades are the same.
+//  STATUS: compiles and runs on TradingView without an error, tested there by
+//  hand on 2027-01-02. That shows that the code works. It says nothing about
+//  profit: no plan has passed, see below.
 //
 //  FIRST RUN, OFFLINE, not on TradingView: real candles of 27 symbols, after
 //  costs, all trades together. PF = profit factor. 1.30 was needed for v8.1
