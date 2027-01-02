@@ -15,10 +15,10 @@
 //   A. A SCALP NEEDS VOLUME. The entry candle must have more volume than the
 //      average of the 20 regular-session candles before it. In the offline
 //      run 2037 scalps were left of 2818, some of them later in the day.
-//   B. A SWING STOP NEEDS A DAILY CLOSE. A touch does nothing. When a day
-//      closes beyond it, the exit counts at that close. A real order comes
-//      later and can be worse. A SHORT ends after one day anyway, so nothing
-//      cuts its loss before then.
+//   B. THE STOP OF A SWING LONG NEEDS A DAILY CLOSE. A touch does nothing.
+//      When a day closes under it, the exit counts at that close. A real
+//      order comes later and can be worse. The STOP of a SHORT counts on a
+//      touch: a SHORT ends after one day, so nothing else would cut its loss.
 //  Everything else about the entries is v8.2, candle for candle. And:
 //   1. TARGET is where the profit is taken: the scalp closes and is counted
 //      there. v8.2 only moved the stop at TARGET and kept waiting for the far
@@ -68,7 +68,8 @@
 //    SWING, one decision a day at the close (15 min before it intraday):
 //      LONG   over the 200-day average and under yesterday's low
 //      SHORT  under the 200-day average and over yesterday's high
-//      STOP   2 x daily ATR, counted when a day closes beyond it
+//      STOP   2 x daily ATR. LONG: counted when a day closes under it.
+//             SHORT: counted on a touch, before RUNNER if one candle has both
 //      TARGET previous day's high (SHORT: low), renewed daily; exit when a
 //             day closes beyond it, or after 5 days (SHORT: 1 day)
 //      RUNNER 2 x daily ATR; a touch closes what is still open
@@ -121,7 +122,7 @@ useShort = input.bool(true, "SHORT", inline="sides", group=grpT,
      tooltip="No version has passed a test (see the header). Paper only.")
 runR     = input.float(2.0, "Scalp: optional RUNNER (x the risk)", minval=1.0, maxval=10.0, step=0.5, group=grpT)
 slAtr    = input.float(2.0, "Swing: STOP (x daily ATR)", minval=0.5, maxval=5.0, step=0.5, group=grpT,
-     tooltip="Counts only when a day closes beyond it. A touch does nothing.")
+     tooltip="LONG: counts only when a day closes under it, a touch does nothing. SHORT: counts on a touch.")
 runAtr   = input.float(2.0, "Swing: RUNNER (x daily ATR)", minval=0.5, maxval=10.0, step=0.5, group=grpT)
 holdL    = input.int(5, "Swing LONG: exit after N days", minval=1, maxval=20, group=grpT)
 holdS    = input.int(1, "Swing SHORT: exit after N days", minval=1, maxval=20, group=grpT)
@@ -210,10 +211,10 @@ f_flat(bool was, float hiF, float loF, int num, float cl, float hiN, float loN, 
     bool starts = useFlat and not was and since >= n and hiN - loN < maxH
     [starts or (was and not over), starts ? hiN : hiF, starts ? loN : loF, since]
 
-// Alert text. Every event is one line that carries the whole plan. DAY levels belong to the swing book.
+// Alert text. Every event is one line that carries the whole plan. "DAY low" is the level of a swing LONG.
 f_plan(float lvl, string name, float tgt, float stp, float run) =>
     "LEVEL " + f_px(lvl) + " " + name + " | TARGET " + f_px(tgt) + " take profit | STOP " + f_px(stp) +
-         (str.startswith(name, "DAY") ? " | daily close only" : "") + " | RUNNER " + f_px(run) + " optional"
+         (name == "DAY low" ? " | daily close only" : "") + " | RUNNER " + f_px(run) + " optional"
 f_line(int dir, string tag, string what, string plan) =>
     syminfo.ticker + " | " + f_side(dir) + " | " + tag + " | " + what + " | " + plan +
          " | CLOSE " + str.format_time(time_close, "yyyy-MM-dd HH:mm", "America/New_York") + " ET, " +
@@ -518,18 +519,22 @@ if engine and scalpOn
 
 // ── swing book, then the gray zones
 if engine
-    // out on a touch of RUNNER, when a day closes beyond STOP, or at the daily decision
+    // out on a touch of RUNNER, at STOP (LONG: a day closes under it, SHORT: a touch), or at the daily decision
     if sDir != 0
+        bool hitSL = sDir == -1 and high >= sSL
         bool hitRn = sDir == 1 ? high >= sRun : low <= sRun
         float goal = sDir == 1 ? pdh : pdl
         // the completed daily close: on the last candle of the day, or next morning if that candle was missing
         float done = dayOver ? close : first ? pdc : na
         string why = ""
         float px = close
-        if hitRn
+        if hitSL
+            why := "STOP"
+            px := math.max(open, sSL)
+        else if hitRn
             why := "RUNNER"
             px := sDir == 1 ? math.max(open, sRun) : math.min(open, sRun)
-        else if sDir * (done - sSL) < 0
+        else if sDir == 1 and done < sSL
             why := "STOP"
         else if decide and sDays > 0
             why := sDir * (close - goal) > 0 ? (sDir * (close / sEnt - 1.0) > 0 ? "TARGET" : "EXIT") :
@@ -786,7 +791,7 @@ if barstate.islast
         f_level(tBar, tRun, "SCALP RUNNER optional", C_RUN, 1, line.style_dotted, false)
     if sDir != 0
         f_level(sBar, sEnt, "SWING ENTRY", C_ENT, 2, line.style_solid, false)
-        f_level(sBar, sSL, "SWING STOP daily close", C_RES, 2, line.style_dashed, false)
+        f_level(sBar, sSL, sDir == 1 ? "SWING STOP daily close" : "SWING STOP", C_RES, 2, line.style_dashed, false)
         f_level(sBar, sTarget, "SWING TARGET take profit", C_SUP, 3, line.style_solid, false)
         f_level(sBar, sRun, "SWING RUNNER optional", C_RUN, 1, line.style_dotted, false)
 
@@ -920,14 +925,14 @@ if barstate.islast and showTbl
          sFlat ? "SWING · FLAT · sideways" : "SWING · WAIT · last: " + sLastRes
     f_head(3, swingNow, sDir == 1 ? C_SUP : sDir == -1 ? C_RES : sPendDir != 0 ? C_WARN : sFlat ? C_FLAT : C_WAIT,
          "The swing book runs on every chart; one decision a day, " + str.tostring(early) + " min before the close. Record limited to chart history.")
-    f_cell(1, 3, "STOP daily close " + f_lvl(sDir == 0 ? na : sSL), C_RES, "Counts only when a day closes beyond it. A touch does nothing.")
+    f_cell(1, 3, (sDir == 1 ? "STOP daily close " : "STOP ") + f_lvl(sDir == 0 ? na : sSL), C_RES, "LONG: counts only when a day closes under it, a touch does nothing. SHORT: counts on a touch.")
     f_cell(2, 3, "TARGET take profit " + f_lvl(sTarget), C_SUP, "Renewed daily: yesterday's high (SHORT: low). The trade ends when a day closes beyond it.")
     f_cell(3, 3, "RUNNER optional " + f_lvl(sDir == 0 ? na : sRun), color.silver, "The far price. A touch closes what is still open.")
     f_cell(4, 3, "PAPER ONLY", C_WARN, paper)
     bool up = close > trend
     string swingNext = na(trend) or na(dAtr) ? "No swing signal: this symbol has fewer than " + str.tostring(maLen) + " completed daily candles" :
          "Trend " + (up ? "UP" : "DOWN") + ", " + str.tostring(maLen) + "-day average " + f_px(trend) + " · " +
-         (sDir != 0 ? "Exit: day closes " + (sDir == 1 ? "above " : "below ") + f_px(sTarget) + (sDir == 1 ? " or under " : " or over ") + f_px(sSL) +
+         (sDir != 0 ? "Exit: day closes " + (sDir == 1 ? "above " : "below ") + f_px(sTarget) + (sDir == 1 ? " or under " : ", a touch of ") + f_px(sSL) +
              ", or after " + str.tostring(sDir == 1 ? holdL : holdS) + " day(s)" :
          sPendDir != 0 ? f_side(sPendDir) + " candidate, FLAT " + f_px(sFlatLo) + " to " + f_px(sFlatHi) :
          up ? (useLong ? "LONG if today closes under " + f_px(pdl) : "LONG is off") :
