@@ -38,6 +38,12 @@ Both are your own rules, with an exception for SHORT in the first one. They are 
 
 1.30 was needed, so neither rule makes a plan pass. Both can be switched off in `SR_Daily_v8_3_Strategy.pine` to measure them again on TradingView. On a chart other than 15m the 20 candles are 20 candles of that chart.
 
+### Rules fixed for the first 20 results
+
+Decided on 2027-01-02: logging starts with the rules of `SR_Daily_v8_3.pine` as they are, and no rule changes before 20 results are in. A change in between would mix the results of two plans. That goes for the settings too: only the switches in the Display group may be turned.
+
+Counted are accepted and rejected signals of this indicator that have a result. A watched one does not count. `report` in `siglog.py` adds up all sources, so signals from another source have to be taken off its number. Twenty results are a first look, not a proof, see `SIGLOG_GUIDE.md`.
+
 ### First run on TradingView
 
 The Strategy on SPY Daily, 1993-11-12 to 2026-12-31, both rules on, after costs: 1,102 trades, 60.6% winners, average win 1.10%, average loss 1.28%, profit factor 1.32, order check OK.
@@ -46,7 +52,7 @@ That is one symbol in a market that rose for most of those years, so it is not a
 
 ### Still open
 
-The last column is not built, except the day-direction setting in 8. Each choice changes a rule, so it waits for a yes.
+The last column is not built, except the day-direction setting in 8. Each choice changes a rule, so it waits until the first 20 results are in, and then for a yes.
 
 | # | Question | v8.3 now | The other choice |
 |---|---|---|---|

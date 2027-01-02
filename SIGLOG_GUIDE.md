@@ -24,6 +24,7 @@ Symbol, codes in any order, then the reason in your words. The time is filled in
 
 - **Fastest:** paste the SR Daily v8.3 alert and add `a` and your reason. Everything else is read from the alert.
 - **In a hurry:** `spy l 727.64 a`. Finish it later by number: `1 sr sc +m reason bounced off support`.
+- **No alert:** TradingView's pricing page (January 2027) lists no alerts on indicators for the free plan. Hold the mouse over the mark on the chart and type what it says: `spy l 727.64 a sr sc +m` and your reason. On a 15m chart look from 10:15 to 11:15 ET, when about three in four scalp entries came in the offline run, and at 15:45 ET, when the swing decision is made.
 - It happened earlier: add `@10:30` (ET). The log shows how late the line was written.
 
 ## 2. The result, later
