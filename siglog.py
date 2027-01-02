@@ -104,15 +104,28 @@ def from_et(text, now):
 
 
 # ---------------------------------------------------------------- file: read all, add one line
+SEEN = {"keep": True, "data": b"", "rows": [], "bad": [], "next": 1}     # what the prompt has parsed so far
+
+
 def read():
-    rows = []
-    if LOG.exists():
-        for i, raw in enumerate(LOG.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
-            if raw.strip():
-                try:
-                    rows.append(json.loads(raw))
-                except ValueError:
-                    print(f"WARNING: line {i} of {LOG.name} cannot be read and was left out.")
+    """Every line of the log. The file is read each time, but only what was added since the last time is parsed."""
+    data = LOG.read_bytes() if LOG.exists() else b""
+    if not (SEEN["data"].endswith(b"\n") and data.startswith(SEEN["data"])):    # anything else changed: start over
+        SEEN.update(data=b"", rows=[], bad=[], next=1)
+    text = data[len(SEEN["data"]):].decode("utf-8", errors="replace")
+    if "\r" in text:                    # Windows line ends
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    rows, bad = SEEN["rows"][:], SEEN["bad"][:]
+    for i, raw in enumerate(text.split("\n"), SEEN["next"]):
+        if raw.strip():
+            try:
+                rows.append(json.loads(raw))
+            except ValueError:
+                bad.append(i)
+    if SEEN["keep"]:
+        SEEN.update(data=data, rows=rows[:], bad=bad, next=SEEN["next"] + text.count("\n"))    # a copy, add() puts its new line in rows
+    for i in bad:
+        print(f"WARNING: line {i} of {LOG.name} cannot be read and was left out.")
     return rows
 
 
@@ -453,6 +466,7 @@ def main():
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     if len(sys.argv) > 1:
+        SEEN["keep"] = False            # one line, then the end
         try:
             print(handle(" ".join(sys.argv[1:])))
         except Refused as e:
