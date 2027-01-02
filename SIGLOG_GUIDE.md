@@ -28,7 +28,7 @@ Symbol, codes in any order, then the reason in your words. The time is filled in
 
 ## 2. The result, later
 
-Record number, then what happened, in the order it happened: `1 +25`, `1 +50`, `1 stop`, `1 close 733.20`, `1 in 3.10 out 4.20`. A `w` can still become `a` or `r` until a result is in.
+Record number, then what happened, in the order it happened: `1 +25`, `1 +50`, `1 stop`, `1 close 733.20`, `1 in 3.10 out 4.20`. For a swing, `stop` means that a day closed beyond STOP, a touch is not a stop. A `w` can still become `a` or `r` until a result is in.
 
 Add results for rejected signals too, from the contract you would have bought. Without them there is nothing to compare your accepted ones with.
 

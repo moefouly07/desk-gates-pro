@@ -12,6 +12,7 @@ import siglog
 NOW = datetime(2026, 12, 31, 15, 30, tzinfo=timezone.utc)       # 10:30 ET, 5:30 PM Cairo
 ALERT = ("SPY | LONG | {tag} | {what} | LEVEL 727.64 OPEN high | TARGET 730.10 take profit | STOP 726.20 | "
          "RUNNER 732.05 optional | SPY\u25b2 QQQ\u25b2 by VWAP | CLOSE 2026-12-31 10:15 ET, 5:15 PM Cairo | PAPER ONLY")
+SWING = ALERT.replace("OPEN high", "DAY low").replace("726.20 |", "726.20 | daily close only |")
 
 
 class Case(unittest.TestCase):
@@ -89,20 +90,21 @@ class Signals(Case):
         self.assertNotIn("later", self.say(text, now=NOW - timedelta(minutes=20)))
 
     def test_pasted_alert(self):
-        self.say(ALERT.format(tag="WITH MARKET", what="SCALP entry 728.15") + " a long wick held")
+        self.say(ALERT.format(tag="WITH MARKET", what="SCALP entry 728.15, volume 1.4x") + " a long wick held")
         s = self.signal()
         self.assertEqual([s[f] for f in ("symbol", *siglog.FIELDS)],
                          ["SPY", "LONG", 727.64, "SR Daily", "ACCEPT", "WITH", "SCALP", "long wick held"])
         self.assertEqual(s["when"]["et"], "2026-12-31 10:15")
-        self.assertEqual(s["alert"], "entry 728.15 | OPEN high | TARGET 730.10 | STOP 726.20")
+        self.assertEqual(s["alert"], "entry 728.15, volume 1.4x | OPEN high | TARGET 730.10 | STOP 726.20")
         self.say(ALERT.format(tag="NO MARKET DATA", what="SCALP candidate 728.15 blocked by FLAT 726.00 to 728.40") + " r sideways")
         self.assertNotIn("market", self.signal(2))
         self.no(ALERT.format(tag="WITH MARKET", what="SCALP TARGET reached at 730.10, take profit +0.27%"), "for example: 2 +25")
 
     def test_two_events_pasted_as_one_line(self):
-        closed = ALERT.format(tag="MIXED MARKET", what="SWING closed at 729.00, TIME +0.10%")
-        self.say(closed + " " + ALERT.format(tag="AGAINST MARKET", what="SWING entry 729.00, max 5 day(s)") + " w")
+        closed = SWING.format(tag="MIXED MARKET", what="SWING closed at 729.00, TIME +0.10%")
+        self.say(closed + " " + SWING.format(tag="AGAINST MARKET", what="SWING entry 729.00, max 5 day(s)") + " w")
         self.assertEqual((self.signal()["book"], self.signal()["market"], self.signal()["decision"]), ("SWING", "AGAINST", "WATCH"))
+        self.assertEqual(self.signal()["alert"], "entry 729.00, max 5 day(s) | DAY low | TARGET 730.10 | STOP 726.20")
 
     def test_results(self):
         cases = {"sc": [("+25", True), ("stop", False), ("stop +25", False), ("+25 stop", True), ("+50", True), ("close 730", False), ("close 730 +25", True),

@@ -5,11 +5,21 @@
 //  STATUS
 //    v8.1  tested, both plans FAILED (numbers below, kept as they were).
 //    v8.2  never tested.
-//    v8.3  never tested. No result is claimed for it. COMPILE-UNVERIFIED on
-//          TradingView at delivery (2027-01-01): checked offline only.
+//    v8.3  one offline run on real candles of 27 symbols, after costs: NOT
+//          PASSED. SCALP PF 0.94, SWING PF 1.13 (LONG 1.34, SHORT 0.81), and
+//          1.30 was needed. Limits of that run: SR_Daily_v8_3_Strategy.pine.
+//          COMPILE-UNVERIFIED on TradingView at delivery (2027-01-02).
 //  Paper only until the signal log proves it or rejects it.
 //
-//  WHAT v8.3 CHANGES. The entries are the v8.2 entries, candle for candle.
+//  WHAT v8.3 CHANGES. Two rules of the desk, approved on 2027-01-02:
+//   A. A SCALP NEEDS VOLUME. The entry candle must have more volume than the
+//      average of the 20 regular-session candles before it. In the offline
+//      run 2037 scalps were left of 2818, some of them later in the day.
+//   B. A SWING STOP NEEDS A DAILY CLOSE. A touch does nothing. When a day
+//      closes beyond it, the exit counts at that close. A real order comes
+//      later and can be worse. A SHORT ends after one day anyway, so nothing
+//      cuts its loss before then.
+//  Everything else about the entries is v8.2, candle for candle. And:
 //   1. TARGET is where the profit is taken: the scalp closes and is counted
 //      there. v8.2 only moved the stop at TARGET and kept waiting for the far
 //      price, so a scalp that reached TARGET and came back counted as 0%.
@@ -38,13 +48,15 @@
 //    FLAT helps a little, not enough. Without it: LONG 1.11, SHORT 1.21
 //    and 0.82, scalp 0.88 (filter off).
 //    A symbol test says nothing about option profit.
-//  The v8.3 scalp exits earlier than the tested one, so the scalp numbers
-//  above do not describe it, for better or for worse.
+//  The v8.3 scalp needs volume and exits earlier than the tested one, so the
+//  scalp numbers above do not describe it, for better or for worse.
 //
-//  TRADE PLAN. STOP, scalp TARGET and RUNNER count on touch, stop first when
-//  one candle touches both. Alerts come at candle close.
+//  TRADE PLAN. Scalp STOP and TARGET count on a touch, stop first when one
+//  candle touches both. RUNNER counts on a touch too. Alerts come at candle
+//  close.
 //    SCALP, one trade a day:
 //      LONG   first candle closing over the high of the first 30 minutes
+//             with more volume than the average of the 20 candles before it,
 //             that FLAT does not block
 //      SHORT  the same under their low
 //      STOP   the other side of the OPEN range
@@ -56,7 +68,7 @@
 //    SWING, one decision a day at the close (15 min before it intraday):
 //      LONG   over the 200-day average and under yesterday's low
 //      SHORT  under the 200-day average and over yesterday's high
-//      STOP   2 x daily ATR
+//      STOP   2 x daily ATR, counted when a day closes beyond it
 //      TARGET previous day's high (SHORT: low), renewed daily; exit when a
 //             day closes beyond it, or after 5 days (SHORT: 1 day)
 //      RUNNER 2 x daily ATR; a touch closes what is still open
@@ -103,12 +115,13 @@ mktBy    = input.string("VWAP", "Judge SPY / QQQ by", options=["VWAP", "Day dire
 mktA     = input.symbol("AMEX:SPY", "Index 1", group=grpM)
 mktB     = input.symbol("NASDAQ:QQQ", "Index 2", group=grpM)
 
-grpT = "Trade plan (v8.1 failed its test, v8.3 is untested: paper only)"
+grpT = "Trade plan (no version has passed a test: paper only)"
 useLong  = input.bool(true, "LONG", inline="sides", group=grpT)
 useShort = input.bool(true, "SHORT", inline="sides", group=grpT,
-     tooltip="Both v8.1 plans failed their test (see the header). v8.2 and v8.3 are untested. Paper only.")
+     tooltip="No version has passed a test (see the header). Paper only.")
 runR     = input.float(2.0, "Scalp: optional RUNNER (x the risk)", minval=1.0, maxval=10.0, step=0.5, group=grpT)
-slAtr    = input.float(2.0, "Swing: STOP (x daily ATR)", minval=0.5, maxval=5.0, step=0.5, group=grpT)
+slAtr    = input.float(2.0, "Swing: STOP (x daily ATR)", minval=0.5, maxval=5.0, step=0.5, group=grpT,
+     tooltip="Counts only when a day closes beyond it. A touch does nothing.")
 runAtr   = input.float(2.0, "Swing: RUNNER (x daily ATR)", minval=0.5, maxval=10.0, step=0.5, group=grpT)
 holdL    = input.int(5, "Swing LONG: exit after N days", minval=1, maxval=20, group=grpT)
 holdS    = input.int(1, "Swing SHORT: exit after N days", minval=1, maxval=20, group=grpT)
@@ -197,9 +210,10 @@ f_flat(bool was, float hiF, float loF, int num, float cl, float hiN, float loN, 
     bool starts = useFlat and not was and since >= n and hiN - loN < maxH
     [starts or (was and not over), starts ? hiN : hiF, starts ? loN : loF, since]
 
-// Alert text. Every event is one line that carries the whole plan.
+// Alert text. Every event is one line that carries the whole plan. DAY levels belong to the swing book.
 f_plan(float lvl, string name, float tgt, float stp, float run) =>
-    "LEVEL " + f_px(lvl) + " " + name + " | TARGET " + f_px(tgt) + " take profit | STOP " + f_px(stp) + " | RUNNER " + f_px(run) + " optional"
+    "LEVEL " + f_px(lvl) + " " + name + " | TARGET " + f_px(tgt) + " take profit | STOP " + f_px(stp) +
+         (str.startswith(name, "DAY") ? " | daily close only" : "") + " | RUNNER " + f_px(run) + " optional"
 f_line(int dir, string tag, string what, string plan) =>
     syminfo.ticker + " | " + f_side(dir) + " | " + tag + " | " + what + " | " + plan +
          " | CLOSE " + str.format_time(time_close, "yyyy-MM-dd HH:mm", "America/New_York") + " ET, " +
@@ -260,6 +274,7 @@ var int    dayT = 0                // open time of today's first candle
 var bool   decided = false         // today's decision (both books) is done
 var bool   exited = false          // scalp trade closed today: no new one
 var int    pendDir = 0             // scalp candidate blocked by FLAT
+var int    lowVol = 0              // the last candle left the open range without the volume: no signal
 var bool   toldL = false           // blocked LONG already alerted today
 var bool   toldS = false           // blocked SHORT already alerted today
 var float  dayHi = na
@@ -276,6 +291,7 @@ var float  flatLo = na
 var int    flatCnt = na
 var array<float> lastH = array.new<float>()
 var array<float> lastL = array.new<float>()
+var array<float> lastV = array.new<float>()
 
 // scalp book: tDir = trade open, rDir = TARGET taken, optional runner followed
 var int    tDir = 0
@@ -325,6 +341,7 @@ if timeframe.change("D")
     decided := false
     exited  := false
     pendDir := 0
+    lowVol  := 0
     sPendDir := 0
     toldL   := false
     toldS   := false
@@ -387,6 +404,13 @@ if engine
         sFlatHi := hiSF
         sFlatLo := loSF
         sFlatCnt := nSF
+
+// Volume rule of the scalp entry: this candle against the average of the 20 regular-session candles before it
+float volAvg = lastV.size() == 20 ? lastV.avg() : na
+if engine and scalpOn
+    lastV.push(volume)
+    if lastV.size() > 20
+        lastV.shift()
 
 // ── scalp book
 if engine and scalpOn
@@ -452,11 +476,14 @@ if engine and scalpOn
             rDir := 0
             exited := true   // v8.2 rule kept: a trade carried overnight uses up the next day
 
-    // entry, the v8.2 rule word for word
+    // entry: the v8.2 rule word for word, then the volume rule
     int cand = 0
     if tDir == 0 and not exited and not decided and not decide
          and time >= openEnd and minsLeft >= 60 and not na(opHi)
         cand := useLong and close > opHi ? 1 : useShort and close < opLo ? -1 : 0
+    bool loud = volume > volAvg
+    lowVol  := loud ? 0 : cand
+    cand    := loud ? cand : 0
     pendDir := flat ? cand : 0
     if cand != 0
         float lvl = cand == 1 ? opHi : opLo
@@ -483,26 +510,27 @@ if engine and scalpOn
             tTime := time
             tEnd := cand == 1 ? low : high
             tTag := tag
-            tTip := "SCALP " + f_side(cand) + " " + f_px(close) + "\n" + tag + " (" + f_idx() + ")\n" +
-                 str.replace_all(plan, " | ", "\n") + "\nPaper only, untested."
+            string vol = "volume " + str.tostring(volume / volAvg, "0.0") + "x"
+            tTip := "SCALP " + f_side(cand) + " " + f_px(close) + ", " + vol + "\n" + tag + " (" + f_idx() + ")\n" +
+                 str.replace_all(plan, " | ", "\n") + "\nPaper only, no test passed."
             tDays := 0
-            msg := f_join(msg, f_line(cand, tag, "SCALP entry " + f_px(close), plan + " | " + f_idx()))
+            msg := f_join(msg, f_line(cand, tag, "SCALP entry " + f_px(close) + ", " + vol, plan + " | " + f_idx()))
 
 // ── swing book, then the gray zones
 if engine
-    // out on a touch of STOP or RUNNER, or at the daily decision
+    // out on a touch of RUNNER, when a day closes beyond STOP, or at the daily decision
     if sDir != 0
-        bool hitSL = sDir == 1 ? low <= sSL : high >= sSL
         bool hitRn = sDir == 1 ? high >= sRun : low <= sRun
         float goal = sDir == 1 ? pdh : pdl
+        // the completed daily close: on the last candle of the day, or next morning if that candle was missing
+        float done = dayOver ? close : first ? pdc : na
         string why = ""
         float px = close
-        if hitSL
-            why := "STOP"
-            px := sDir == 1 ? math.min(open, sSL) : math.max(open, sSL)
-        else if hitRn
+        if hitRn
             why := "RUNNER"
             px := sDir == 1 ? math.max(open, sRun) : math.min(open, sRun)
+        else if sDir * (done - sSL) < 0
+            why := "STOP"
         else if decide and sDays > 0
             why := sDir * (close - goal) > 0 ? (sDir * (close / sEnt - 1.0) > 0 ? "TARGET" : "EXIT") :
                  sDays >= (sDir == 1 ? holdL : holdS) ? "TIME" : ""
@@ -543,7 +571,7 @@ if engine
                     sEnd := sd == 1 ? low : high
                     sTag := tag
                     sTip := "SWING " + f_side(sd) + " " + f_px(close) + "\n" + tag + " (" + f_idx() + ")\n" +
-                         str.replace_all(plan, " | ", "\n") + "\nTARGET is renewed daily. Paper only, untested."
+                         str.replace_all(plan, " | ", "\n") + "\nTARGET is renewed daily. Paper only, no test passed."
                     sDays := 0
                     msg := f_join(msg, f_line(sd, tag, "SWING entry " + f_px(close) + ", max " +
                          str.tostring(sd == 1 ? holdL : holdS) + " day(s)", plan + " | " + f_idx()))
@@ -758,7 +786,7 @@ if barstate.islast
         f_level(tBar, tRun, "SCALP RUNNER optional", C_RUN, 1, line.style_dotted, false)
     if sDir != 0
         f_level(sBar, sEnt, "SWING ENTRY", C_ENT, 2, line.style_solid, false)
-        f_level(sBar, sSL, "SWING STOP", C_RES, 2, line.style_dashed, false)
+        f_level(sBar, sSL, "SWING STOP daily close", C_RES, 2, line.style_dashed, false)
         f_level(sBar, sTarget, "SWING TARGET take profit", C_SUP, 3, line.style_solid, false)
         f_level(sBar, sRun, "SWING RUNNER optional", C_RUN, 1, line.style_dotted, false)
 
@@ -854,7 +882,7 @@ if barstate.islast
 
 // ───────────────────────────── table
 if barstate.islast and showTbl
-    string paper = "v8.3 is UNTESTED, v8.2 too. v8.1 was tested and failed: scalp PF 1.08 with its filter, 0.89 without; swing LONG 1.18, SHORT 1.31 (2005-2021) then 0.87. 1.30 was needed."
+    string paper = "No version has passed a test, a profit factor of 1.30 was needed.\nv8.3, one offline run on real candles after costs: scalp 0.94, swing 1.13 (LONG 1.34, SHORT 0.81).\nv8.1: scalp 1.08 with its filter, 0.89 without; swing LONG 1.18, SHORT 1.31 (2005-2021) then 0.87."
     string warn = not chart.is_standard ? " · ⚠ these candles are not real prices, use normal candles" :
          syminfo.session == session.extended ? " · ⚠ turn extended hours off, the last-hour rule may fail" : ""
     f_head(0, "MARKET " + f_idx() + (na(mkt) ? "" : mkt == 0 ? " · " + f_tag(1) : " · LONG: " + f_tag(1) + " · SHORT: " + f_tag(-1)) + warn, warn != "" ? C_WARN : mkt == 1 ? C_SUP : mkt == -1 ? C_RES : C_WAIT,
@@ -864,9 +892,10 @@ if barstate.islast and showTbl
          tDir != 0 ? "SCALP · " + f_side(tDir) + " " + f_px(tEnt) + " · " + f_pct(tDir * (close / tEnt - 1.0) * 100.0) + " · " + tTag :
          rDir != 0 ? "SCALP · TARGET taken · optional runner " + f_side(rDir) + " " + f_pct(rDir * (close / tEnt - 1.0) * 100.0) :
          pendDir != 0 ? "SCALP · " + f_side(pendDir) + " candidate blocked by FLAT · " + f_tag(pendDir) :
-         flat ? "SCALP · FLAT · sideways" : "SCALP · WAIT · last: " + lastRes
+         flat ? "SCALP · FLAT · sideways" :
+         lowVol != 0 ? "SCALP · WAIT · " + f_side(lowVol) + " side, volume too low" : "SCALP · WAIT · last: " + lastRes
     f_head(1, scalpNow, tDir == 1 or rDir == 1 ? C_SUP : tDir == -1 or rDir == -1 ? C_RES : pendDir != 0 ? C_WARN : flat ? C_FLAT : C_WAIT,
-         "LONG/SHORT: scalp trade open. FLAT: sideways, no new signal until a close outside the gray zone. Candidate blocked by FLAT: signal existed, FLAT vetoed it.\n\nClosed scalp trades on this chart, stock price only, without costs, not a test:\n" + f_rec("LONG", nL, wL, sL) + "\n" + f_rec("SHORT", nS, wS, sS))
+         "LONG/SHORT: scalp trade open. FLAT: sideways, no new signal until a close outside the gray zone. Candidate blocked by FLAT: signal existed, FLAT vetoed it. Volume too low: the candle left the open range without more volume than the 20 candles before it, no signal.\n\nClosed scalp trades on this chart, stock price only, without costs, not a test:\n" + f_rec("LONG", nL, wL, sL) + "\n" + f_rec("SHORT", nS, wS, sS))
     bool inS = tDir != 0 or rDir != 0
     f_cell(1, 1, (rDir != 0 ? "RUNNER STOP " : "STOP ") + f_lvl(tDir != 0 ? tSL : rDir != 0 ? tEnt : na), C_RES, "")
     f_cell(2, 1, (rDir != 0 ? "TARGET ✓ taken " : "TARGET take profit ") + f_lvl(inS ? tTgt : na), C_SUP, "The main profit zone. The premium decides: +25% to +50% is enough even before this price.")
@@ -881,7 +910,8 @@ if barstate.islast and showTbl
          flat ? "Sideways " + f_px(flatLo) + " to " + f_px(flatHi) + ", no LONG or SHORT" :
          not opDone ? "Waits for the first " + str.tostring(openReal) + " minutes" :
          (useLong ? "LONG over " + f_px(opHi) : "") + (useLong and useShort ? ", " : "") +
-         (useShort ? "SHORT under " + f_px(opLo) : "")
+         (useShort ? "SHORT under " + f_px(opLo) : "") +
+         (na(lastV.avg()) ? " · no volume data, so no signal" : " · candle volume over " + str.tostring(lastV.avg(), format.volume))
     f_cell(0, 2, scalpNext, color.white, "")
 
     string swingNow = sDir != 0 ? "SWING · " + f_side(sDir) + " " + f_px(sEnt) + " · " +
@@ -890,14 +920,14 @@ if barstate.islast and showTbl
          sFlat ? "SWING · FLAT · sideways" : "SWING · WAIT · last: " + sLastRes
     f_head(3, swingNow, sDir == 1 ? C_SUP : sDir == -1 ? C_RES : sPendDir != 0 ? C_WARN : sFlat ? C_FLAT : C_WAIT,
          "The swing book runs on every chart; one decision a day, " + str.tostring(early) + " min before the close. Record limited to chart history.")
-    f_cell(1, 3, "STOP " + f_lvl(sDir == 0 ? na : sSL), C_RES, "")
+    f_cell(1, 3, "STOP daily close " + f_lvl(sDir == 0 ? na : sSL), C_RES, "Counts only when a day closes beyond it. A touch does nothing.")
     f_cell(2, 3, "TARGET take profit " + f_lvl(sTarget), C_SUP, "Renewed daily: yesterday's high (SHORT: low). The trade ends when a day closes beyond it.")
     f_cell(3, 3, "RUNNER optional " + f_lvl(sDir == 0 ? na : sRun), color.silver, "The far price. A touch closes what is still open.")
     f_cell(4, 3, "PAPER ONLY", C_WARN, paper)
     bool up = close > trend
     string swingNext = na(trend) or na(dAtr) ? "No swing signal: this symbol has fewer than " + str.tostring(maLen) + " completed daily candles" :
          "Trend " + (up ? "UP" : "DOWN") + ", " + str.tostring(maLen) + "-day average " + f_px(trend) + " · " +
-         (sDir != 0 ? "Exit: day closes " + (sDir == 1 ? "above " : "below ") + f_px(sTarget) +
+         (sDir != 0 ? "Exit: day closes " + (sDir == 1 ? "above " : "below ") + f_px(sTarget) + (sDir == 1 ? " or under " : " or over ") + f_px(sSL) +
              ", or after " + str.tostring(sDir == 1 ? holdL : holdS) + " day(s)" :
          sPendDir != 0 ? f_side(sPendDir) + " candidate, FLAT " + f_px(sFlatLo) + " to " + f_px(sFlatHi) :
          up ? (useLong ? "LONG if today closes under " + f_px(pdl) : "LONG is off") :
