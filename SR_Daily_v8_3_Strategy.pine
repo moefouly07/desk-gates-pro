@@ -2,7 +2,9 @@
 // ═══════════════════════════════════════════════════════════════════════════
 //  SR Daily v8.3 STRATEGY TEST. PAPER ONLY. A measuring tool, not a signal.
 //
-//  STATUS: COMPILE-UNVERIFIED on TradingView at delivery (2027-01-02).
+//  STATUS: this version is COMPILE-UNVERIFIED on TradingView at delivery
+//  (2027-01-02). The version before it compiled and ran there on SPY Daily.
+//  Only the drawing changed since: rules, orders and trades are the same.
 //
 //  FIRST RUN, OFFLINE, not on TradingView: real candles of 27 symbols, after
 //  costs, all trades together. PF = profit factor. 1.30 was needed for v8.1
@@ -23,8 +25,21 @@
 //    The symbols are the ones followed today, so they were picked after the
 //    fact, and the market rose in those years. Both flatter the swing LONG.
 //
+//  FIRST RUN ON TRADINGVIEW: SPY Daily, Nov 1993 to Dec 2026, 1102 trades,
+//  61% winners, PF 1.32, order check OK. One symbol in a rising market, so it
+//  is not a pass either.
+//
 //  THE QUESTION. Does v8.3 make money on the stock after costs, and do its
 //  volume rule and its daily-close STOP help? The tester can say no.
+//
+//  CLEAN CHART, once
+//    1. Remove the older copy from the chart, then add this one. Updating the
+//       old one in place leaves the table behind the candles.
+//    2. Settings of the script, Style, untick "Trades on chart". Those arrows
+//       and names are drawn by TradingView on every trade, no script can hide
+//       them. Defaults, "Save as default" keeps it.
+//    3. Settings, Inputs, Display: a switch each for signals, lines and table,
+//       and how many candles back signals are drawn.
 //
 //  HOW TO RUN
 //    1. Normal candles, extended hours off. A 15 minute chart tests the scalp
@@ -51,9 +66,10 @@
 //      tester closes it on the next candle, at STOP, target or the close.
 //      v8.3 uses the open of that candle.
 //
-//  THE SUMMARY under the chart holds every number of a run in one screenshot.
-//  "Order check" compares the position of the tester with the rules on every
-//  candle. If it is not OK, the run does not count.
+//  THE TABLE holds what is needed to judge a run. Hold the mouse over it for
+//  the dates, average win and loss, net and drawdown. On every candle the
+//  script also compares the position of the tester with the rules. If they
+//  ever differ a red ORDER CHECK appears in it, and the run does not count.
 //
 //  LIMITS
 //    - It measures the move of the stock. Option premium, spread and time
@@ -66,7 +82,8 @@
 // Size is all the equity, never more. pyramiding=2 only lets a trade that ends
 // at a close and the next one at that same close both fill. Margin 25 only
 // stops the tester from cutting a SHORT of full size on the first tick.
-strategy("SR Daily v8.3 Strategy Test", shorttitle="SR v8.3 TEST", overlay=true,
+strategy("SR Daily v8.3 Strategy Test", shorttitle="SR v8.3 TEST", overlay=true, behind_chart=false,
+     max_lines_count=500, max_labels_count=500, max_boxes_count=500,
      initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=100,
      pyramiding=2, margin_long=25, margin_short=25, process_orders_on_close=true,
      commission_type=strategy.commission.percent, commission_value=0.02, slippage=2)
@@ -104,7 +121,15 @@ mktBy    = input.string("VWAP", "Judge SPY / QQQ by", options=["VWAP", "Day dire
 mktA     = input.symbol("AMEX:SPY", "Index 1", group=grpM)
 mktB     = input.symbol("NASDAQ:QQQ", "Index 2", group=grpM)
 
-showTbl  = input.bool(true, "Summary table", group="Display")
+grpD = "Display (never changes a trade)"
+showSig  = input.bool(true, "Signals", inline="sig", group=grpD)
+lastN    = input.int(50, "on the last N candles", minval=1, maxval=5000, inline="sig", group=grpD, display=display.none,
+     tooltip="One mark for each trade: its side and its result, orange when it was against the market. The colored box runs from the entry to the exit. Hold the mouse over a mark for the details. Trades that are not drawn still count in the table.\n\nThe arrows of TradingView itself are not part of this script: Settings, Style, untick Trades on chart.")
+sigGap   = input.int(10, "Candles between two signals", minval=1, group=grpD, display=display.none,
+     tooltip="When two signals are closer than this, only the newest is drawn. Raise it if marks still touch after zooming out.")
+showLine = input.bool(true, "Lines: STOP and target of the open trade", group=grpD)
+showTbl  = input.bool(true, "Table", inline="tbl", group=grpD)
+tblPos   = input.string("Bottom right", "", options=["Bottom right", "Bottom left", "Bottom center", "Top right", "Top left"], inline="tbl", group=grpD, display=display.none)
 
 int  tfSec   = timeframe.in_seconds()
 bool isScalp = book == "Scalp" or (book == "Auto" and tfSec < 14400)
@@ -327,13 +352,117 @@ if engine and not isScalp
 if decide
     decided := true
 
-// ───────────────────────────── the open trade on the chart
+// ═════════════════════════════ DISPLAY. Nothing below this line can change a trade.
+color C_SUP  = #00c896
+color C_RES  = #ff2e63
+color C_WARN = #ff9800
+bool  paint  = barstate.islastconfirmedhistory or barstate.isrealtime
+
+// STOP and target on every candle, for the Data Window only
 float stopLn = isScalp ? (tDir != 0 ? tSL : na) : sDir != 0 ? sSL : na
 float takeLn = isScalp ? (tDir != 0 ? tTgt : na) : sDir != 0 ? sRun : na
-plot(stopLn, "STOP", color=color.new(#ff2e63, 0), style=plot.style_linebr)
-plot(takeLn, "TARGET (swing: RUNNER)", color=color.new(#00c896, 0), style=plot.style_linebr)
+plot(stopLn, "STOP", color=C_RES, style=plot.style_linebr, display=display.data_window)
+plot(takeLn, "TARGET (swing: RUNNER)", color=C_SUP, style=plot.style_linebr, display=display.data_window)
 
-// ───────────────────────────── summary: one screenshot holds all that is needed to judge a run
+// The newest trade. The tester lists a trade only after the candle on which it opens or closes.
+var int    newBar = na
+var int    newT   = na
+var int    newDir = 0
+var string newTag = ""
+if tradeNo > nz(tradeNo[1])
+    newBar := bar_index
+    newT   := time
+    newDir := isScalp ? tDir : sDir
+    newTag := f_tag(newDir)
+
+f_px(float x) => str.tostring(x, format.mintick)
+f_two(float x) => str.tostring(x, "0.00")
+f_day(int t) => str.format_time(t, "yyyy-MM-dd", syminfo.timezone)
+
+var array<float> highs = array.new<float>()
+var array<float> lows  = array.new<float>()
+highs.push(high)
+lows.push(low)
+
+var array<label> marks = array.new<label>()
+var array<box>   spans = array.new<box>()
+var array<line>  rails = array.new<line>()
+
+// Room for a table at the bottom edge: an invisible line under the lowest candle, so that the chart scales
+// a little lower. It sits at that candle, so it has no effect once the candle is off the screen.
+float span = ta.highest(high, 50) - ta.lowest(low, 50)
+f_foot(int b, float y) =>
+    if showTbl and str.startswith(tblPos, "Bottom") and not na(y)
+        rails.push(line.new(math.max(b - 1, 0), y, b, y, color=color.new(color.gray, 100)))
+
+// One mark for one trade: under the entry candle for a LONG, over it for a SHORT, clear of the candles beside it.
+// The mark of the open trade hangs to the left, the prices of its lines are on the right.
+f_mark(int b, int dir, bool isOpen, string tag, string res, string tip) =>
+    float y = dir == 1 ? lows.get(b) : highs.get(b)
+    for j = math.max(b - (isOpen ? 4 : 2), 0) to math.min(b + (isOpen ? 0 : 2), bar_index)
+        y := dir == 1 ? math.min(y, lows.get(j)) : math.max(y, highs.get(j))
+    string look = isOpen ? (dir == 1 ? label.style_label_upper_right : label.style_label_lower_right) : dir == 1 ? label.style_label_up : label.style_label_down
+    marks.push(label.new(b, y, (dir == 1 ? "LONG" : "SHORT") + "\n" + res, style=look,
+         color=tag == "AGAINST MARKET" ? C_WARN : dir == 1 ? C_SUP : C_RES, textcolor=color.white, size=size.normal,
+         tooltip=tip + "\n" + tag + " at entry"))
+    if dir == 1
+        f_foot(b, y - 0.2 * span)
+
+if paint
+    for x in marks
+        x.delete()
+    marks.clear()
+    for x in spans
+        x.delete()
+    spans.clear()
+    for x in rails
+        x.delete()
+    rails.clear()
+
+    // from the newest trade back: a trade too close to a newer mark is left out
+    if showSig
+        int newer = na
+        if tradeNo > strategy.closedtrades
+            f_mark(math.max(newBar, bar_index - 5000), newDir, true, newTag, (isScalp ? tDir : sDir) != 0 ? "open" : "closing", "Entry " + f_day(newT))
+            newer := newBar - 5
+        if strategy.closedtrades > 0
+            for i = strategy.closedtrades - 1 to strategy.closedtrades.first_index
+                int b1 = strategy.closedtrades.entry_bar_index(i)
+                if bar_index - b1 >= lastN or marks.size() >= 490
+                    break
+                if na(newer) or newer - b1 >= sigGap
+                    newer := b1
+                    int   b2 = strategy.closedtrades.exit_bar_index(i)
+                    float p1 = strategy.closedtrades.entry_price(i)
+                    float p2 = strategy.closedtrades.exit_price(i)
+                    float r  = strategy.closedtrades.profit_percent(i)
+                    f_mark(b1, strategy.closedtrades.size(i) > 0 ? 1 : -1, false, strategy.closedtrades.entry_comment(i), (r > 0 ? "+" : "") + f_two(r) + "%",
+                         "Entry " + f_day(strategy.closedtrades.entry_time(i)) + " at " + f_px(p1) +
+                         "\nExit " + f_day(strategy.closedtrades.exit_time(i)) + " at " + f_px(p2) + ", " + strategy.closedtrades.exit_comment(i))
+                    spans.push(box.new(b1, math.max(p1, p2), b2, math.min(p1, p2), border_color=na, bgcolor=color.new(r > 0 ? C_SUP : C_RES, 88)))
+
+    if showLine and not na(stopLn)
+        int b = math.max(newBar - 1, bar_index - 20)
+        for i = 0 to 1
+            float  y = i == 0 ? stopLn : takeLn
+            color  c = i == 0 ? C_RES : C_SUP
+            string s = i == 1 ? (isScalp ? " TARGET" : " RUNNER") : not isScalp and closeRule and sDir == 1 ? " STOP daily close" : " STOP"
+            rails.push(line.new(b, y, bar_index + 1, y, color=c))
+            marks.push(label.new(bar_index + 1, y, f_px(y) + s, style=label.style_label_left, color=c, textcolor=color.white, size=size.small))
+            f_foot(bar_index, y - 0.1 * span)
+
+    float top = high
+    float bot = low
+    int   at  = bar_index
+    for i = 1 to math.min(200, bar_index)
+        top := math.max(top, highs.get(bar_index - i))
+        if lows.get(bar_index - i) < bot
+            bot := lows.get(bar_index - i)
+            at  := bar_index - i
+        if i == 12 or i == 25 or i == 50 or i == 100 or i == 200
+            f_foot(at, bot - 0.1 * (top - bot))
+
+// ───────────────────────────── table: two short rows, the rest when the mouse is over it
 var int startT = na     // first candle on which this book could trade
 startT := na(startT) and engine and not na(isScalp ? dAtr : trend) ? time : startT
 
@@ -351,29 +480,45 @@ f_sum(string tag) =>
                 up += math.max(r, 0.0)
                 dn -= math.min(r, 0.0)
     [n, w, up, dn]
-f_two(float x) => str.tostring(x, "0.00")
-f_pf(float up, float dn) => "profit factor " + (dn > 0 ? f_two(up / dn) : "has no losses yet")
-f_row(string tag) =>
+f_part(string tag) =>
     [n, w, up, dn] = f_sum(tag)
-    n == 0 ? "" : "\n" + tag + ": " + str.tostring(n) + " trades, win " + str.tostring(100.0 * w / n, "0.0") + "%, " + f_pf(up, dn)
+    [n, n == 0 ? "none" : (dn > 0 ? "PF " + f_two(up / dn) : "no loss") + " (" + str.tostring(n) + ")"]
 
-var table tbl = table.new(position.bottom_center, 1, 1, bgcolor=color.new(#131722, 10), border_width=1)
-if showTbl and (barstate.islastconfirmedhistory or barstate.isrealtime)
+string pos = tblPos == "Bottom left" ? position.bottom_left : tblPos == "Bottom center" ? position.bottom_center :
+     tblPos == "Top right" ? position.top_right : tblPos == "Top left" ? position.top_left : position.bottom_right
+var table tbl = table.new(pos, 11, 2, border_width=1)
+if showTbl and paint
     [n, w, up, dn] = f_sum("")
-    string day1 = str.format_time(nz(startT, time), "yyyy-MM-dd", syminfo.timezone)
-    string day2 = str.format_time(time, "yyyy-MM-dd", syminfo.timezone)
-    string txt  = "SR v8.3 TEST | " + (isScalp ? "SCALP" : "SWING") + " | " + syminfo.ticker + " " + timeframe.period + " | PAPER ONLY" +
-         "\n" + (isScalp ? "Volume rule " + (volRule ? "ON" : "OFF") : "Daily-close STOP for LONG " + (closeRule ? "ON" : "OFF")) +
-         "\n" + day1 + " to " + day2 + ", " + f_two((time_close - nz(startT, time)) / 31557600000.0) + " years"
-    if n == 0
-        txt += "\nNo closed trades"
-    else
-        txt += "\n" + str.tostring(n) + " trades, win " + str.tostring(100.0 * w / n, "0.0") + "%, average win " +
-             f_two(w > 0 ? up / w : 0.0) + "%, average loss " + f_two(n > w ? dn / (n - w) : 0.0) + "%" +
-             "\n" + f_pf(up, dn) + ", net " + f_two(strategy.netprofit_percent) + "%, max drawdown " + f_two(strategy.max_drawdown_percent) + "%" +
-             f_row("WITH MARKET") + f_row("AGAINST MARKET") + f_row("MIXED MARKET") + f_row("NO MARKET DATA") +
-             "\nSTOP and target in one candle: " + str.tostring(both) +
-             "\nOrder check: " + (odd == 0 ? "OK" : "FAILED on " + str.tostring(odd) + " candles, do not use this run") +
-             (n < 30 ? "\nUnder 30 trades: too few to judge" : n < 100 ? "\nUnder 100 trades: weak evidence" : "")
-    txt += "\nStock move after costs, not option profit"
-    table.cell(tbl, 0, 0, txt, text_color=color.white, text_size=size.small, text_halign=text.align_left)
+    [nW, withM]    = f_part("WITH MARKET")
+    [nA, againstM] = f_part("AGAINST MARKET")
+    float years = (time_close - nz(startT, time)) / 31557600000.0
+    array<string> name = array.from("PAPER ONLY", "Trades", "Win", "Profit factor", "With market", "Against market")
+    array<string> val  = array.from(isScalp ? "SCALP" : "SWING", str.tostring(n) + " in " + str.tostring(years, years < 10 ? "0.0" : "0") + "y",
+         n > 0 ? str.tostring(100.0 * w / n, "0.0") + "%" : "none", dn > 0 ? f_two(up / dn) : n > 0 ? "no loss" : "none", withM, againstM)
+    // these columns come only when there is something to say
+    if n < 100
+        name.push("Sample")
+        val.push(n < 30 ? "too small" : "small")
+    if not (isScalp ? volRule : closeRule)
+        name.push(isScalp ? "Volume rule" : "LONG STOP rule")
+        val.push("OFF")
+    if both > 0
+        name.push("STOP + target")
+        val.push(str.tostring(both) + (both == 1 ? " candle" : " candles"))
+    if odd > 0
+        name.push("ORDER CHECK")
+        val.push("FAILED")
+    name.push("Measured on")
+    val.push("stock move")
+    string tip = f_day(nz(startT, time)) + " to " + f_day(time) + ", after costs. The move of the stock, not of an option." +
+         "\nAverage win " + f_two(w > 0 ? up / w : 0.0) + "%, average loss " + f_two(n > w ? dn / (n - w) : 0.0) + "%" +
+         "\nNet " + f_two(strategy.netprofit_percent) + "%, max drawdown " + f_two(strategy.max_drawdown_percent) + "%" +
+         "\nPF = profit factor, in brackets the number of trades. On a mixed market or without market data: " + str.tostring(n - nW - nA) +
+         "\nCandles that touched STOP and the target together: " + str.tostring(both) +
+         "\nOrder check: " + (odd == 0 ? "OK" : "FAILED on " + str.tostring(odd) + " candles, do not use this run") +
+         "\n\nOne symbol is not a pass: 1.30 was needed on all symbols together. The offline run gave 0.94 for scalp and 1.13 for swing."
+    tbl.clear(0, 0, 10, 1)
+    for [i, x] in name
+        bool bad = x == "ORDER CHECK"
+        tbl.cell(i, 0, x, text_color=bad ? C_RES : i == 0 ? C_WARN : color.silver, text_size=11, bgcolor=#2a2e39, tooltip=tip)
+        tbl.cell(i, 1, val.get(i), text_color=bad ? C_RES : color.white, text_size=11, bgcolor=#131722, tooltip=tip)
