@@ -1,0 +1,375 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════════════
+//  SR Daily v8.3 STRATEGY TEST. PAPER ONLY. A measuring tool, not a signal.
+//
+//  STATUS: COMPILE-UNVERIFIED on TradingView at delivery (2027-01-02).
+//
+//  FIRST RUN, OFFLINE, not on TradingView: real candles of 27 symbols, after
+//  costs, all trades together. PF = profit factor. 1.30 was needed for v8.1
+//  and is needed here. NOTHING PASSED.
+//    SCALP  15m, Jul to Dec 2026
+//      as v8.3             2818 trades, 47% winners, PF 0.93
+//      volume rule on      2037 trades, 47% winners, PF 0.94
+//    SWING  Daily, Oct 2022 to Dec 2026
+//      as v8.3             4034 trades, 57% winners, PF 1.10, worst -28%
+//      daily-close STOP    3953 trades, 58% winners, PF 1.13, worst -31%
+//    The volume rule gives fewer trades, not better ones. The daily-close
+//    STOP looks a little better, but chance alone can give that difference.
+//    Scalp before costs: PF 1.05. Swing as v8.3: LONG 1.28, SHORT 0.81.
+//    The symbols are the ones followed today, so they were picked after the
+//    fact, and the market rose in those years. Both flatter the swing LONG.
+//
+//  THE QUESTION. Do the v8.3 entries and exits make money on the stock after
+//  costs, and do the two open rules change that? The tester can say no.
+//
+//  HOW TO RUN
+//    1. Normal candles, extended hours off. A 15 minute chart tests the scalp
+//       book, a Daily chart tests the swing book (Book = Auto does this).
+//    2. Run it as it is. Then switch on the rule of that book and run again.
+//       Change nothing else between the two runs.
+//    3. Repeat on other symbols. Under 30 trades says nothing, 100 or more is
+//       better. Keep every run, not only the best one. Daily charts add the
+//       most: TradingView has more years of them than the first run had.
+//
+//  SAME AS v8.3 with both rules off: every entry, on the same candle, side
+//  and price, and every exit rule. The rules are in the SR_Daily_v8_3 header.
+//
+//  NOT THE SAME, because of how the tester works
+//    - One book for each run. v8.3 follows both books side by side, the tester
+//      can hold only one position.
+//    - STOP and target inside one candle. v8.3 counts STOP. The tester guesses
+//      the path from the candle: the end nearer to the open comes first. The
+//      summary counts these candles, each one could go either way. Bar
+//      detalization "High" in Properties (Premium plans) guesses less.
+//    - The tester trades whole ticks. Where a feed has prices between two
+//      ticks, a level can count a candle earlier or later than in v8.3. Rare.
+//    - A scalp left open because the last candles of its day are missing: the
+//      tester closes it on the next candle, at STOP, target or the close.
+//      v8.3 uses the open of that candle.
+//
+//  THE SUMMARY under the chart holds every number of a run in one screenshot.
+//  "Order check" compares the position of the tester with the rules on every
+//  candle. If it is not OK, the run does not count.
+//
+//  LIMITS
+//    - It measures the move of the stock. Option premium, spread and time
+//      decay are not in it: a good number here is not an option profit.
+//    - Orders fill at the close of the signal candle. A real fill is later.
+//    - Costs are in Properties, for each side: 0.02% commission and 2 ticks of
+//      slippage. Raise them and run again: a result that dies is not real.
+//  Not financial advice.
+// ═══════════════════════════════════════════════════════════════════════════
+// Size is all the equity, never more. pyramiding=2 only lets a trade that ends
+// at a close and the next one at that same close both fill. Margin 25 only
+// stops the tester from cutting a SHORT of full size on the first tick.
+strategy("SR Daily v8.3 Strategy Test", shorttitle="SR v8.3 TEST", overlay=true,
+     initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=100,
+     pyramiding=2, margin_long=25, margin_short=25, process_orders_on_close=true,
+     commission_type=strategy.commission.percent, commission_value=0.02, slippage=2)
+
+// ───────────────────────────── inputs
+grpX = "What to test"
+book      = input.string("Auto", "Book", options=["Auto", "Scalp", "Swing"], group=grpX,
+     tooltip="One book for each run. Auto: Scalp on charts under 4 hours, Swing from 4 hours up.")
+volRule   = input.bool(false, "Scalp rule: volume over the last 20 candles", group=grpX,
+     tooltip="Off: v8.3 as it is. On: the entry candle also needs more volume than the average of the 20 regular-session candles before it.")
+closeRule = input.bool(false, "Swing rule: STOP only on a completed daily close", group=grpX,
+     tooltip="Off: v8.3 as it is, STOP counts on a touch. On: STOP counts only when the day closes beyond it, and the exit is that close. The far target still counts on a touch.")
+
+grpT = "Trade plan (v8.3 defaults)"
+useLong  = input.bool(true, "LONG", inline="sides", group=grpT)
+useShort = input.bool(true, "SHORT", inline="sides", group=grpT)
+openMin  = input.int(30, "Open = first N minutes", minval=5, maxval=120, step=5, group=grpT)
+maLen    = input.int(200, "Trend: daily average (days)", minval=20, maxval=400, group=grpT)
+runR     = input.float(2.0, "Scalp: optional RUNNER (x the risk)", minval=1.0, maxval=10.0, step=0.5, group=grpT,
+     tooltip="Never traded here. v8.3 follows it after TARGET, and one carried overnight uses up the next day.")
+slAtr    = input.float(2.0, "Swing: STOP (x daily ATR)", minval=0.5, maxval=5.0, step=0.5, group=grpT)
+runAtr   = input.float(2.0, "Swing: RUNNER (x daily ATR)", minval=0.5, maxval=10.0, step=0.5, group=grpT)
+holdL    = input.int(5, "Swing LONG: exit after N days", minval=1, maxval=20, group=grpT)
+holdS    = input.int(1, "Swing SHORT: exit after N days", minval=1, maxval=20, group=grpT)
+early    = input.int(15, "Decide N minutes before the close", minval=0, maxval=60, step=5, group=grpT)
+
+grpF = "FLAT (v8.3 defaults)"
+useFlat  = input.bool(true, "FLAT on", group=grpF)
+flatS    = input.float(0.3, "Scalp: 2 hours inside (x daily ATR)", minval=0.1, maxval=1.0, step=0.05, group=grpF)
+flatW    = input.float(3.0, "Swing: 10 days inside (x daily ATR)", minval=1.0, maxval=6.0, step=0.25, group=grpF)
+
+grpM = "Market direction: a tag on each trade, it never blocks one"
+mktBy    = input.string("VWAP", "Judge SPY / QQQ by", options=["VWAP", "Day direction"], group=grpM,
+     tooltip="A Daily chart always uses Day direction. On a SPY or QQQ chart only the other index counts.")
+mktA     = input.symbol("AMEX:SPY", "Index 1", group=grpM)
+mktB     = input.symbol("NASDAQ:QQQ", "Index 2", group=grpM)
+
+showTbl  = input.bool(true, "Summary table", group="Display")
+
+int  tfSec   = timeframe.in_seconds()
+bool isScalp = book == "Scalp" or (book == "Auto" and tfSec < 14400)
+int  flatN   = math.max(2, math.round(7200 / tfSec))
+
+// A chart that would give wrong numbers is refused.
+if tfSec > 86400
+    runtime.error("SR Daily needs a Daily chart or lower.")
+if isScalp and tfSec >= 14400
+    runtime.error("The scalp book needs a chart under 4 hours. Use 15 minutes.")
+if not chart.is_standard
+    runtime.error("Use normal candles. This chart type does not show real prices.")
+if timeframe.isintraday and syminfo.session == session.extended
+    runtime.error("Turn extended hours off and run again.")
+
+// ───────────────────────────── completed-period data (no repaint), as in v8.3
+[pdh, pdl, pdc, trend, dAtr, hi10, lo10] = request.security(syminfo.tickerid, "D",
+     [high[1], low[1], close[1], ta.sma(close, maLen)[1], ta.atr(14)[1],
+     ta.highest(high, 10)[1], ta.lowest(low, 10)[1]], lookahead=barmerge.lookahead_on)
+
+f_index() =>
+    var float prevDay = na
+    if timeframe.change("D")
+        prevDay := close[1]
+    [close, ta.vwap(hlc3), prevDay, time]
+[aC, aV, aP, aT] = request.security(mktA, timeframe.period, f_index(), ignore_invalid_symbol=true)
+[bC, bV, bP, bT] = request.security(mktB, timeframe.period, f_index(), ignore_invalid_symbol=true)
+
+f_flat(bool was, float hiF, float loF, int num, float cl, float hiN, float loN, int n, float maxH) =>
+    bool over   = was and (cl > hiF or cl < loF)
+    int  since  = over ? 1 : num + 1
+    bool starts = useFlat and not was and since >= n and hiN - loN < maxH
+    [starts or (was and not over), starts ? hiN : hiF, starts ? loN : loF, since]
+
+// ───────────────────────────── state, same names as in v8.3
+var int    dayT = 0
+var bool   decided = false
+var bool   exited = false
+var float  dayHi = na
+var float  dayLo = na
+var int    openEnd = na
+var float  opHi = na
+var float  opLo = na
+
+var bool   flat = false
+var float  flatHi = na
+var float  flatLo = na
+var int    flatCnt = na
+var array<float> lastH = array.new<float>()
+var array<float> lastL = array.new<float>()
+var array<float> lastV = array.new<float>()
+
+var int    tDir = 0
+var int    rDir = 0
+var float  tEnt = na
+var float  tSL = na
+var float  tTgt = na
+var float  tRun = na
+var int    tDays = 0
+
+var int    sDir = 0
+var float  sEnt = na
+var float  sSL = na
+var float  sRun = na
+var int    sDays = 0
+var bool   sFlat = false
+var float  sFlatHi = na
+var float  sFlatLo = na
+var int    sFlatCnt = na
+
+if timeframe.change("D")
+    dayT    := time
+    decided := false
+    exited  := false
+    dayHi   := na
+    dayLo   := na
+    openEnd := na
+    if tDir != 0 or rDir != 0
+        tDays += 1
+    if sDir != 0
+        sDays += 1
+
+// ───────────────────────────── market tag, as in v8.3
+bool byVwap = mktBy == "VWAP" and timeframe.isintraday
+f_way(string sym, float c, float v, float p, int t) =>
+    float ref = byVwap ? v : p
+    syminfo.ticker(sym) == syminfo.ticker or na(t) or t < dayT or na(c) or na(ref) ? na : c > ref ? 1 : c < ref ? -1 : 0
+int wayA = f_way(mktA, aC, aV, aP, aT)
+int wayB = f_way(mktB, bC, bV, bP, bT)
+int mkt  = na(wayA) ? wayB : na(wayB) ? wayA : wayA == wayB ? wayA : 0
+f_tag(int dir) => na(mkt) ? "NO MARKET DATA" : mkt == 0 ? "MIXED MARKET" : mkt == dir ? "WITH MARKET" : "AGAINST MARKET"
+
+// ───────────────────────────── engine, as in v8.3
+float minsLeft = (time_close("D") - time_close) / 60000.0
+bool engine  = barstate.isconfirmed and (timeframe.isdaily or session.ismarket)
+bool first   = engine and na(dayHi)
+bool lastBar = timeframe.isdaily or session.islastbar_regular
+bool decide  = engine and not decided and (lastBar or minsLeft <= early)
+
+if engine
+    dayHi := na(dayHi) ? high : math.max(dayHi, high)
+    dayLo := na(dayLo) ? low : math.min(dayLo, low)
+    openEnd := na(openEnd) ? time + openMin * 60000 : openEnd
+    if time < openEnd
+        opHi := dayHi
+        opLo := dayLo
+    if isScalp
+        lastH.push(high)
+        lastL.push(low)
+        if lastH.size() > flatN
+            lastH.shift()
+            lastL.shift()
+        [isF, hiF, loF, nF] = f_flat(flat, flatHi, flatLo, nz(flatCnt, 0), close,
+             lastH.max(), lastL.min(), flatN, flatS * dAtr)
+        flat := isF
+        flatHi := hiF
+        flatLo := loF
+        flatCnt := nF
+    if first
+        [isSF, hiSF, loSF, nSF] = f_flat(sFlat, sFlatHi, sFlatLo, nz(sFlatCnt, 10), pdc,
+             hi10, lo10, 10, flatW * dAtr)
+        sFlat := isSF
+        sFlatHi := hiSF
+        sFlatLo := loSF
+        sFlatCnt := nSF
+
+// ───────────────────────────── orders
+var int tradeNo = 0  // number of the trade, used as its order id
+var int both = 0     // candles that touched STOP and the target together
+var int odd  = 0     // candles where the tester does not hold what the v8.3 book holds
+int held = strategy.position_size > 0 ? 1 : strategy.position_size < 0 ? -1 : 0
+// The tester trades whole ticks: it rounds a high of 233.405 to 233.41.
+float hiT = math.round_to_mintick(high)
+float loT = math.round_to_mintick(low)
+
+f_open(string id, int dir, float stp, float lim, string limName) =>
+    strategy.entry(id, dir == 1 ? strategy.long : strategy.short, comment=f_tag(dir))
+    strategy.exit("exit " + id, id, stop=stp, limit=lim, comment_profit=limName, comment_loss="STOP")
+
+// ── scalp book
+float volAvg = lastV.size() == 20 ? lastV.avg() : na     // the 20 candles before this one
+if engine and isScalp
+    // STOP and TARGET are working orders: on a touch the tester is out already
+    bool hitSL = tDir == 1 ? loT <= tSL : tDir == -1 and hiT >= tSL
+    bool hitTg = tDir == 1 ? hiT >= tTgt : tDir == -1 and loT <= tTgt
+    bool hitRn = tDir == 1 ? high >= tRun : tDir == -1 and low <= tRun
+    bool touch = hitSL or hitTg
+    odd += held != (touch ? 0 : tDir) ? 1 : 0
+    if tDir != 0
+        if touch or decide or tDays > 0
+            if held != 0
+                strategy.close(str.tostring(tradeNo), comment="CLOSE")
+            both += hitSL and hitTg ? 1 : 0
+            rDir := tDays == 0 and hitTg and not hitSL and not hitRn and not decide ? tDir : 0
+            tDir := 0
+            exited := true
+    else if rDir != 0
+        // the optional runner of v8.3: no order, but its end can use up a day
+        bool back = rDir == 1 ? low <= tEnt : high >= tEnt
+        bool far  = rDir == 1 ? high >= tRun : low <= tRun
+        if back or far or decide or tDays > 0
+            rDir := 0
+            exited := true
+
+    // entry, the v8.3 rule word for word, then the volume rule if it is on
+    int cand = 0
+    if tDir == 0 and not exited and not decided and not decide
+         and time >= openEnd and minsLeft >= 60 and not na(opHi)
+        cand := useLong and close > opHi ? 1 : useShort and close < opLo ? -1 : 0
+    if cand != 0 and not flat and (not volRule or volume > volAvg)
+        tDir  := cand
+        tEnt  := close
+        tSL   := cand == 1 ? opLo : opHi
+        tTgt  := 2.0 * close - tSL
+        tRun  := close + cand * runR * math.abs(close - tSL)
+        tDays := 0
+        tradeNo += 1
+        f_open(str.tostring(tradeNo), cand, tSL, tTgt, "TARGET")
+
+if engine
+    lastV.push(volume)
+    if lastV.size() > 20
+        lastV.shift()
+
+// ── swing book
+if engine and not isScalp
+    bool hitSL = not closeRule and (sDir == 1 ? loT <= sSL : sDir == -1 and hiT >= sSL)
+    bool hitRn = sDir == 1 ? hiT >= sRun : sDir == -1 and loT <= sRun
+    bool touch = hitSL or hitRn
+    odd += held != (touch ? 0 : sDir) ? 1 : 0
+    if sDir != 0
+        float goal = sDir == 1 ? pdh : pdl
+        float done = lastBar ? close : first ? pdc : na     // a completed daily close
+        string why = touch ? "TOUCH" : ""
+        if not touch
+            if closeRule and sDir * (done - sSL) < 0
+                why := "STOP"
+            else if decide and sDays > 0
+                why := sDir * (close - goal) > 0 ? (sDir * (close / sEnt - 1.0) > 0 ? "TARGET" : "EXIT") :
+                     sDays >= (sDir == 1 ? holdL : holdS) ? "TIME" : ""
+        if why != ""
+            if held != 0
+                strategy.close(str.tostring(tradeNo), comment=why)
+            both += hitSL and hitRn ? 1 : 0
+            sDir := 0
+
+    // entry, one decision a day, the v8.3 rule word for word
+    if decide and sDir == 0 and not na(trend) and not na(dAtr)
+        int sd = useLong and close > trend and close < pdl ? 1 :
+             useShort and close < trend and close > pdh ? -1 : 0
+        if sd != 0 and not (sFlat and close <= sFlatHi and close >= sFlatLo)
+            sDir  := sd
+            sEnt  := close
+            sSL   := close - sd * slAtr * dAtr
+            sRun  := close + sd * runAtr * dAtr
+            sDays := 0
+            tradeNo += 1
+            f_open(str.tostring(tradeNo), sd, closeRule ? na : sSL, sRun, "RUNNER")
+
+if decide
+    decided := true
+
+// ───────────────────────────── the open trade on the chart
+float stopLn = isScalp ? (tDir != 0 ? tSL : na) : sDir != 0 ? sSL : na
+float takeLn = isScalp ? (tDir != 0 ? tTgt : na) : sDir != 0 ? sRun : na
+plot(stopLn, "STOP", color=color.new(#ff2e63, 0), style=plot.style_linebr)
+plot(takeLn, "TARGET (swing: RUNNER)", color=color.new(#00c896, 0), style=plot.style_linebr)
+
+// ───────────────────────────── summary: one screenshot holds all that is needed to judge a run
+var int startT = na     // first candle on which this book could trade
+startT := na(startT) and engine and not na(isScalp ? dAtr : trend) ? time : startT
+
+f_sum(string tag) =>
+    int   n  = 0
+    int   w  = 0
+    float up = 0.0
+    float dn = 0.0
+    if strategy.closedtrades > 0
+        for i = strategy.closedtrades.first_index to strategy.closedtrades - 1
+            if tag == "" or strategy.closedtrades.entry_comment(i) == tag
+                float r = strategy.closedtrades.profit_percent(i)
+                n  += 1
+                w  += r > 0 ? 1 : 0
+                up += math.max(r, 0.0)
+                dn -= math.min(r, 0.0)
+    [n, w, up, dn]
+f_two(float x) => str.tostring(x, "0.00")
+f_pf(float up, float dn) => "profit factor " + (dn > 0 ? f_two(up / dn) : "has no losses yet")
+f_row(string tag) =>
+    [n, w, up, dn] = f_sum(tag)
+    n == 0 ? "" : "\n" + tag + ": " + str.tostring(n) + " trades, win " + str.tostring(100.0 * w / n, "0.0") + "%, " + f_pf(up, dn)
+
+var table tbl = table.new(position.bottom_center, 1, 1, bgcolor=color.new(#131722, 10), border_width=1)
+if showTbl and (barstate.islastconfirmedhistory or barstate.isrealtime)
+    [n, w, up, dn] = f_sum("")
+    string day1 = str.format_time(nz(startT, time), "yyyy-MM-dd", syminfo.timezone)
+    string day2 = str.format_time(time, "yyyy-MM-dd", syminfo.timezone)
+    string txt  = "SR v8.3 TEST | " + (isScalp ? "SCALP" : "SWING") + " | " + syminfo.ticker + " " + timeframe.period + " | PAPER ONLY" +
+         "\n" + (isScalp ? "Volume rule " + (volRule ? "ON" : "OFF") : "Daily-close STOP rule " + (closeRule ? "ON" : "OFF")) +
+         "\n" + day1 + " to " + day2 + ", " + f_two((time_close - nz(startT, time)) / 31557600000.0) + " years"
+    if n == 0
+        txt += "\nNo closed trades"
+    else
+        txt += "\n" + str.tostring(n) + " trades, win " + str.tostring(100.0 * w / n, "0.0") + "%, average win " +
+             f_two(w > 0 ? up / w : 0.0) + "%, average loss " + f_two(n > w ? dn / (n - w) : 0.0) + "%" +
+             "\n" + f_pf(up, dn) + ", net " + f_two(strategy.netprofit_percent) + "%, max drawdown " + f_two(strategy.max_drawdown_percent) + "%" +
+             f_row("WITH MARKET") + f_row("AGAINST MARKET") + f_row("MIXED MARKET") + f_row("NO MARKET DATA") +
+             "\nSTOP and target in one candle: " + str.tostring(both) +
+             "\nOrder check: " + (odd == 0 ? "OK" : "FAILED on " + str.tostring(odd) + " candles, do not use this run") +
+             (n < 30 ? "\nUnder 30 trades: too few to judge" : n < 100 ? "\nUnder 100 trades: weak evidence" : "")
+    txt += "\nStock move after costs, not option profit"
+    table.cell(tbl, 0, 0, txt, text_color=color.white, text_size=size.small, text_halign=text.align_left)
